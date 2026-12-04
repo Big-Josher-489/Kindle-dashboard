@@ -1,0 +1,27 @@
+# Fixed, neutral configuration used only by the test-suite (independent of the user's config.toml).
+[location]
+name = "Sample Town"
+latitude = 52.0
+longitude = 5.0
+timezone = "Europe/Amsterdam"          # the DST tests use CET/CEST transitions
+
+[display]
+width = 1072
+height = 1448
+orientation = "portrait"
+language = "en"
+
+[news]
+publisher = "Sample Publisher"
+section = "World"
+feed_url = "https://example.org/feed.xml"
+
+[aircraft]
+radius_km = 25
+refresh_seconds_auth = 60
+refresh_seconds_anon = 300
+max_position_age_seconds = 60
+stale_after_seconds = 900
+details_lookup = true
+photos = false
+map = false

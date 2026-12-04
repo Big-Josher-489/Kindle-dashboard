@@ -1,0 +1,16 @@
+# secrets
+.env
+*.env
+!.env.example
+# runtime
+.venv/
+var/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# local configuration (copy of config.example.toml)
+config.toml
+# renders of live data (may show your location)
+preview/live*
+preview/kindle-*

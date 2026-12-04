@@ -1,0 +1,52 @@
+# Kindle Dashboard configuration (server side).
+#   cp config.example.toml config.toml   # config.toml is gitignored
+# Every value written as "<...>" is a placeholder: the server refuses to start until it is replaced.
+# Secrets (optional OpenSky OAuth2 client credentials) live in .env, never here.
+# Restart the service after editing:  systemctl --user restart kindle-dashboard
+
+[location]
+name = "<PLACE NAME SHOWN ON THE DASHBOARD, e.g. London Islington>"
+latitude = "<LATITUDE, decimal degrees, e.g. 51.5386 — then write it as a number without quotes>"
+longitude = "<LONGITUDE, decimal degrees, e.g. -0.1029 — as a number without quotes>"
+timezone = "<IANA TIMEZONE, e.g. Europe/London>"
+
+[display]
+width = 1072                           # Kindle Paperwhite 4 framebuffer (detect with `eips -i`)
+height = 1448                          # NOTE: the layout is tuned for exactly 1072x1448 (see HANDOFF.md)
+orientation = "portrait"               # only portrait is implemented
+language = "en"                        # NOTE: not used yet; all text is English (see HANDOFF.md)
+
+[server]
+host = "0.0.0.0"                       # LAN-reachable; firewall it to the Kindle's IP only
+port = 8765
+
+[weather]
+provider = "open-meteo"                # worldwide, no key
+refresh_seconds = 900                  # 15 minutes
+stale_after_seconds = 3600             # flagged as stale on the display after this age
+
+[news]
+# Any official RSS 2.0 / Atom feed. The first item is shown (title + feed description only).
+publisher = "<PUBLISHER NAME, e.g. BBC News>"
+section = "<SECTION, e.g. World — or empty string>"
+feed_url = "<RSS/ATOM FEED URL, e.g. https://feeds.bbci.co.uk/news/world/rss.xml>"
+refresh_seconds = 900                  # 15 minutes; the story is only swapped on refresh
+stale_after_seconds = 7200
+
+[aircraft]
+radius_km = 25                         # nearest-aircraft search radius (bbox must stay < 25 sq° = 1 credit)
+# OpenSky polling. Without an account (default) the anonymous limit is 400 credits/day, so
+# `refresh_seconds_anon` must stay >= 300 (288 calls/day). With OAuth2 credentials in .env,
+# `refresh_seconds_auth` is used instead (4,000 credits/day).
+refresh_seconds_auth = 60
+refresh_seconds_anon = 300
+max_position_age_seconds = 60          # ignore positions older than this (relative to response time)
+stale_after_seconds = 900              # whole-section staleness flag
+# Type / registration / airline (adsbdb.com, hexdb.io) and the route (observed take-off from the
+# OpenSky track + matching route database), looked up once per aircraft and cached.
+details_lookup = true
+photos = false                         # photo of the airframe (airport-data.com); not rendered
+# Real map behind the plane. The current tile source (PDOK, Dutch government) covers the
+# Netherlands ONLY - elsewhere it returns blank tiles. Keep false outside NL until HANDOFF.md task 1
+# (configurable tile provider) is done; the radar drawing is used instead.
+map = false

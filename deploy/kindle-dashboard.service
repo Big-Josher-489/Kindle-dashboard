@@ -1,0 +1,21 @@
+[Unit]
+Description=Kindle e-ink dashboard backend (FastAPI + Pillow)
+Documentation=file://@PROJECT_DIR@/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT_DIR@
+# Secrets (OpenSky OAuth2 client credentials); optional, gitignored.
+EnvironmentFile=-@PROJECT_DIR@/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@PROJECT_DIR@/.venv/bin/python -m dashboard serve
+Restart=always
+RestartSec=5
+# Light hardening that works for user services
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
