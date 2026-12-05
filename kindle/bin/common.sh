@@ -1,34 +1,32 @@
-# Shared helpers for the Kindle dashboard client (POSIX sh / BusyBox ash).
+# Shared helpers for the e-reader dashboard client (POSIX sh / BusyBox ash).
 # shellcheck shell=sh
+#
+# Settings, lowest to highest priority:
+#   built-in defaults  <  etc/device.conf (written by `dashctl doctor`)  <  etc/client.conf (yours)
+# A value of "auto" in client.conf means "use what doctor detected".
+# Platform specifics (Kindle, Kobo) live in bin/platform-<name>.sh.
 
-KD_HOME="${KD_HOME:-/mnt/us/kindle-dashboard}"
-KD_RUN="/tmp/kindle-dashboard"            # /tmp -> /var/tmp (tmpfs, RAM-backed)
+# Install dir = parent of this bin/ directory (can be overridden), so the client runs from
+# /mnt/us/kindle-dashboard on a Kindle, /mnt/onboard/.adds/kindle-dashboard on a Kobo, or a
+# test copy anywhere.
+if [ -z "$KD_HOME" ]; then
+    case "$0" in
+        */bin/*) KD_HOME=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) ;;
+    esac
+    KD_HOME="${KD_HOME:-/mnt/us/kindle-dashboard}"
+fi
+export KD_HOME
+KD_RUN="${KD_RUN:-/tmp/kindle-dashboard}"  # RAM-backed on Kindle (/tmp -> /var/tmp) and Kobo
 KD_PIDFILE="$KD_RUN/client.pid"
 KD_LOCK="$KD_RUN/client.lock"
 KD_LOG="$KD_RUN/client.log"
 KD_STATE="$KD_RUN/state"
 KD_UISTATE="$KD_RUN/ui-state"
 KD_EVENTS="$KD_HOME/logs/events.log"      # small persistent log (start/stop/errors only)
+KD_DEVICE_CONF="$KD_HOME/etc/device.conf"
 KD_LOG_MAX=262144
 
-mkdir -p "$KD_RUN" "$KD_HOME/logs" 2>/dev/null
-
-[ -f "$KD_HOME/etc/client.conf" ] && . "$KD_HOME/etc/client.conf"
-: "${SERVER_URL:?SERVER_URL not set in etc/client.conf}"
-case "$SERVER_URL" in
-    *"<"*|*">"*) echo "etc/client.conf: SERVER_URL still contains a placeholder ($SERVER_URL)" >&2; exit 2 ;;
-esac
-: "${INTERVAL:=60}" "${FULL_REFRESH_EVERY:=30}" "${EXPECT_W:=1072}" "${EXPECT_H:=1448}"
-: "${SCREEN_MODE:=overlay}" "${TOUCH_EXIT:=1}" "${CONNECT_TIMEOUT:=8}" "${MAX_TIME:=25}" "${OFFLINE_AFTER:=2}"
-
-# --- FBInk: prefer the KMC (hdnext) build, fall back to libkh -------------------------
-find_fbink() {
-    for f in /var/local/kmc/kindlehf/bin/fbink /var/local/kmc/bin/fbink /mnt/us/libkh/bin/fbink /usr/bin/fbink; do
-        [ -x "$f" ] && { echo "$f"; return 0; }
-    done
-    return 1
-}
-FBINK="${FBINK:-$(find_fbink)}"
+mkdir -p "$KD_RUN" "$KD_HOME/logs" "$KD_HOME/etc" 2>/dev/null
 
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$KD_LOG"
@@ -45,17 +43,144 @@ rotate_logs() {
         sz=$(wc -c < "$f" 2>/dev/null || echo 0)
         max=$KD_LOG_MAX
         [ "$f" = "$KD_EVENTS" ] && max=65536
-        if [ "$sz" -gt "$max" ]; then
-            mv -f "$f" "$f.1"
-        fi
+        [ "$sz" -gt "$max" ] && mv -f "$f" "$f.1"
     done
 }
 
 is_root() { [ "$(id -u)" = "0" ]; }
+have() { command -v "$1" >/dev/null 2>&1; }
 
-framework_running() { initctl status framework 2>/dev/null | grep -q "start/running"; }
-pillow_running() { initctl status pillow 2>/dev/null | grep -q "start/running"; }
-statusbar_running() { initctl status statusbar 2>/dev/null | grep -q "start/running"; }
+# ---- platform --------------------------------------------------------------------------
+detect_platform() {
+    if [ -x /usr/bin/lipc-get-prop ] || have lipc-get-prop; then echo kindle
+    elif [ -d /mnt/onboard/.kobo ] || [ -d /usr/local/Kobo ]; then echo kobo
+    else echo unknown
+    fi
+}
+
+# ---- settings --------------------------------------------------------------------------
+# shellcheck disable=SC1090
+[ -f "$KD_DEVICE_CONF" ] && . "$KD_DEVICE_CONF"
+# shellcheck disable=SC1090
+[ -f "$KD_HOME/etc/client.conf" ] && . "$KD_HOME/etc/client.conf"
+
+KD_PLATFORM="${KD_PLATFORM:-${DET_PLATFORM:-$(detect_platform)}}"
+[ -f "$KD_HOME/bin/platform-$KD_PLATFORM.sh" ] || KD_PLATFORM=unknown
+# shellcheck disable=SC1090
+. "$KD_HOME/bin/platform-$KD_PLATFORM.sh"
+
+# Checked by the commands that talk to the server (doctor works without it).
+need_server() {
+    case "$SERVER_URL" in
+        "") echo "SERVER_URL not set in $KD_HOME/etc/client.conf" >&2; exit 2 ;;
+        *"<"*|*">"*) echo "$KD_HOME/etc/client.conf: SERVER_URL still contains a placeholder ($SERVER_URL)" >&2; exit 2 ;;
+    esac
+}
+SERVER_BASE=${SERVER_URL%/dashboard.png}
+
+auto() { [ -z "$1" ] || [ "$1" = auto ]; }   # unset or "auto"
+# Older configs used EXPECT_W/EXPECT_H and TOUCH_EXIT; keep honouring them.
+[ -n "$EXPECT_W" ] && auto "$SCREEN_W" && SCREEN_W=$EXPECT_W
+[ -n "$EXPECT_H" ] && auto "$SCREEN_H" && SCREEN_H=$EXPECT_H
+[ -n "$TOUCH_EXIT" ] && auto "$EXIT_ON_INPUT" && EXIT_ON_INPUT=$TOUCH_EXIT
+auto "$SCREEN_W" && SCREEN_W=$DET_W
+auto "$SCREEN_H" && SCREEN_H=$DET_H
+auto "$SCREEN_MODE" && SCREEN_MODE=${DET_SCREEN_MODE:-$PLAT_DEFAULT_MODE}
+auto "$EXIT_ON_INPUT" && EXIT_ON_INPUT=1
+auto "$FB_SCALE" && FB_SCALE=$DET_SCALE
+: "${INTERVAL:=60}" "${FULL_REFRESH_EVERY:=30}" "${CONNECT_TIMEOUT:=8}" "${MAX_TIME:=25}" "${OFFLINE_AFTER:=2}"
+: "${FB_SCALE:=3}"
+if auto "$EXIT_HINT"; then
+    case "$DET_EXIT_KIND" in
+        keys) EXIT_HINT="Press a button to exit" ;;
+        *) EXIT_HINT="Tap screen to exit" ;;
+    esac
+fi
+
+# ---- FBInk ------------------------------------------------------------------------------
+find_fbink() {
+    for f in "$KD_HOME/bin/fbink" \
+             /var/local/kmc/kindlehf/bin/fbink /var/local/kmc/bin/fbink /mnt/us/libkh/bin/fbink \
+             /mnt/us/extensions/MRInstaller/bin/KHF/fbink /mnt/us/extensions/MRInstaller/bin/PW2/fbink \
+             /mnt/us/extensions/MRInstaller/bin/K5/fbink /mnt/us/koreader/fbink \
+             /usr/local/kfmon/bin/fbink /mnt/onboard/.adds/koreader/fbink /usr/bin/fbink; do
+        [ -x "$f" ] && { echo "$f"; return 0; }
+    done
+    have fbink && { command -v fbink; return 0; }
+    return 1
+}
+FBINK="${FBINK:-${DET_FBINK:-$(find_fbink)}}"
+[ -n "$FBINK" ] && [ ! -x "$FBINK" ] && FBINK=$(find_fbink)
+
+fb_msg() {   # centred message, full clear
+    [ -n "$FBINK" ] || return 0
+    "$FBINK" -q -c -f -M -m -S "$FB_SCALE" "$1" >/dev/null 2>&1
+    s2=$((FB_SCALE - 1)); [ "$s2" -lt 1 ] && s2=1
+    [ -n "$2" ] && "$FBINK" -q -M -m -y 3 -S "$s2" "$2" >/dev/null 2>&1
+    return 0
+}
+
+# ---- screen size ------------------------------------------------------------------------
+detect_screen() {   # prints "W H" (portrait) or nothing
+    w=""; h=""
+    if have eips; then           # Kindle: "xres: 1072 yres: 1448"
+        set -- $(eips -i 2>/dev/null | awk '{for(i=1;i<NF;i++){if($i=="xres:")x=$(i+1); if($i=="yres:")y=$(i+1)}} END{if(x&&y)print x, y}')
+        [ $# -eq 2 ] && { w=$1; h=$2; }
+    fi
+    if [ -z "$w" ] && [ -n "$FBINK" ]; then   # FBInk state dump (segfaults on some Kindle builds: harmless)
+        set -- $( ("$FBINK" -e 2>/dev/null) | tr ';' '\n' | awk -F= '$1=="viewWidth"{x=$2} $1=="viewHeight"{y=$2} END{if(x&&y)print x, y}')
+        [ $# -eq 2 ] && { w=$1; h=$2; }
+    fi
+    if [ -z "$w" ] && [ -r /sys/class/graphics/fb0/modes ]; then   # e.g. "U:1072x1448p-85"
+        set -- $(sed -n '1s/^[^:]*:\([0-9]*\)x\([0-9]*\).*/\1 \2/p' /sys/class/graphics/fb0/modes)
+        [ $# -eq 2 ] && { w=$1; h=$2; }
+    fi
+    case "$w$h" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$w" -gt "$h" ] && { t=$w; w=$h; h=$t; }      # the dashboard is portrait
+    echo "$w $h"
+}
+
+# ---- exit input -------------------------------------------------------------------------
+touch_device() {
+    awk '
+        /^N: Name=/ { name=tolower($0) }
+        /^H: Handlers=/ {
+            if (name ~ /goodix|cyttsp|zforce|elan|ektf|touch|_ts"|-ts"/) {
+                if (match($0, /event[0-9]+/)) { print "/dev/input/" substr($0, RSTART, RLENGTH); exit }
+            }
+        }' ${KD_INPUT_DEVICES:-/proc/bus/input/devices} 2>/dev/null | head -n1
+}
+key_device() {   # page-turn / keyboard buttons on non-touch models (never the power key)
+    awk '
+        /^N: Name=/ { name=tolower($0) }
+        /^H: Handlers=/ {
+            if ($0 ~ /kbd/ && name !~ /power|pwrkey|powerkey|bd71827|max77696|snvs/) {
+                if (match($0, /event[0-9]+/)) { print "/dev/input/" substr($0, RSTART, RLENGTH); exit }
+            }
+        }' ${KD_INPUT_DEVICES:-/proc/bus/input/devices} 2>/dev/null | head -n1
+}
+
+# ---- downloads (curl, or BusyBox wget) -----------------------------------------------------
+# http_get URL OUTFILE HEADERFILE -> rc 0/1; sets HTTP_CODE
+http_get() {
+    HTTP_CODE=""
+    rm -f "$2" "$3"
+    if have curl; then
+        HTTP_CODE=$(curl -sS -o "$2" -D "$3" -w '%{http_code}' \
+            --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "$1" 2>>"$KD_LOG") || return 1
+    elif have wget; then
+        wget -q -S -T "$MAX_TIME" -O "$2" "$1" 2>"$3.raw" || { rm -f "$3.raw"; return 1; }
+        sed 's/^ *//' "$3.raw" > "$3"; rm -f "$3.raw"
+        HTTP_CODE=$(awk '/^HTTP\//{c=$2} END{print c}' "$3")
+        [ -n "$HTTP_CODE" ] || HTTP_CODE=200   # this wget can't show headers; rc 0 means OK
+    else
+        echo "neither curl nor wget available" >> "$KD_LOG"; return 1
+    fi
+    return 0
+}
+header() {   # header NAME FILE -> value
+    tr -d '\r' < "$2" 2>/dev/null | awk -F': ' -v n="$(echo "$1" | tr 'A-Z' 'a-z')" 'tolower($1)==n{v=$2} END{print v}'
+}
 
 client_pid() {
     [ -f "$KD_PIDFILE" ] || return 1
@@ -64,109 +189,45 @@ client_pid() {
     return 1
 }
 
-# Touchscreen event device, detected from /proc (falls back to event2 on PW4)
-touch_device() {
-    awk '
-        /^N: Name=/ { name=tolower($0) }
-        /^H: Handlers=/ {
-            if (name ~ /goodix|cyttsp|zforce|touch|_ts"|-ts"/) {
-                if (match($0, /event[0-9]+/)) { print "/dev/input/" substr($0, RSTART, RLENGTH); exit }
-            }
-        }' /proc/bus/input/devices 2>/dev/null | head -n1
+# ---- detection (dashctl doctor) ------------------------------------------------------------
+# Writes etc/device.conf. Safe to run any time; nothing on the device is changed.
+kd_detect() {
+    plat=$(detect_platform)
+    fb=$(find_fbink)
+    set -- $(FBINK="$fb" detect_screen)
+    dw=${1:-}; dh=${2:-}
+    scale=3; [ -n "$dw" ] && scale=$(( (dw + 178) / 357 )); [ "$scale" -lt 1 ] && scale=1
+    td=$(touch_device); kd=$(key_device)
+    if [ -n "$td" ]; then ek=touch; ed=$td; elif [ -n "$kd" ]; then ek=keys; ed=$kd; else ek=none; ed=""; fi
+    dl=none; have curl && dl=curl; [ $dl = none ] && have wget && dl=wget
+    mode=""; boot=none; PLAT_DET_EXTRA=""
+    # shellcheck disable=SC1090
+    [ -f "$KD_HOME/bin/platform-$plat.sh" ] && . "$KD_HOME/bin/platform-$plat.sh"
+    have plat_detect && plat_detect          # sets mode / boot / PLAT_DET_EXTRA
+    {
+        echo "# Written by 'dashctl doctor' on $(date '+%Y-%m-%d %H:%M'). Override in client.conf."
+        echo "DET_VERSION=$(cat "$KD_HOME/VERSION" 2>/dev/null)"
+        echo "DET_PLATFORM=$plat"
+        echo "DET_W=$dw"
+        echo "DET_H=$dh"
+        echo "DET_SCALE=$scale"
+        echo "DET_FBINK=$fb"
+        echo "DET_DOWNLOADER=$dl"
+        echo "DET_EXIT_KIND=$ek"
+        echo "DET_EXIT_DEV=$ed"
+        echo "DET_SCREEN_MODE=$mode"
+        echo "DET_BOOT=$boot"
+        [ -n "$PLAT_DET_EXTRA" ] && printf '%s\n' "$PLAT_DET_EXTRA"
+    } > "$KD_DEVICE_CONF.tmp" && mv -f "$KD_DEVICE_CONF.tmp" "$KD_DEVICE_CONF"
 }
 
-fb_msg() {   # centred message, full clear
-    [ -n "$FBINK" ] || return 0
-    "$FBINK" -q -c -f -M -m -S 3 "$1" >/dev/null 2>&1
-    [ -n "$2" ] && "$FBINK" -q -M -m -y 3 -S 2 "$2" >/dev/null 2>&1
+# Problems that stop the client from working; prints one per line (empty = OK).
+kd_problems() {
+    [ "$KD_PLATFORM" = unknown ] && echo "unsupported device (not a Kindle or Kobo); see README"
+    [ -n "$FBINK" ] || echo "FBInk not found (install it: Kindle - KMC/KUAL MRPI package; Kobo - KFMon/NickelMenu)"
+    { [ -n "$SCREEN_W" ] && [ -n "$SCREEN_H" ]; } || echo "screen size unknown: set SCREEN_W/SCREEN_H in etc/client.conf"
+    have curl || have wget || echo "neither curl nor wget found"
+    have flock || echo "flock not found (BusyBox without flock)"
+    have setsid || echo "setsid not found"
     return 0
-}
-
-# Restore the normal Kindle UI. Safe to call repeatedly / when nothing was changed.
-restore_ui() {
-    prev_pss=0
-    fw_was=1
-    pillow_was=1
-    sb_was=1
-    mode_used=exclusive
-    if [ -f "$KD_UISTATE" ]; then
-        # shellcheck disable=SC1090
-        . "$KD_UISTATE"
-        prev_pss=${PREV_PREVENT_SCREENSAVER:-0}
-        fw_was=${FRAMEWORK_WAS_RUNNING:-1}
-        pillow_was=${PILLOW_WAS_RUNNING:-1}
-        sb_was=${STATUSBAR_WAS_RUNNING:-1}
-        mode_used=${SCREEN_MODE_USED:-exclusive}
-    fi
-    lipc-set-prop com.lab126.powerd preventScreenSaver "$prev_pss" 2>/dev/null
-    rm -f "$KD_RUN/paused"
-
-    if [ "$mode_used" = overlay ] && framework_running; then
-        t0=$(date +%s)
-        [ "$sb_was" = 1 ] && ! statusbar_running && start statusbar >/dev/null 2>&1
-        lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home >/dev/null 2>&1
-        i=0
-        while [ $i -lt 20 ]; do
-            sleep 1; i=$((i + 1))
-            [ "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" = "com.lab126.KPPMainApp" ] && break
-        done
-        sleep 1
-        DISPLAY=:0 xrefresh >/dev/null 2>&1
-        sleep 2
-        DISPLAY=:0 xrefresh >/dev/null 2>&1
-        event "restore (overlay): UI back after $(( $(date +%s) - t0 ))s (activeApp=$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null))"
-        rm -f "$KD_UISTATE"
-        return 0
-    fi
-    [ "$sb_was" = 1 ] && framework_running && ! statusbar_running && start statusbar >/dev/null 2>&1
-
-    # Pillow (status bar / dialogs) first, as at boot. It was stopped together with the
-    # framework so that appmgrd's spurious "Application Error" alert is discarded.
-    if [ "$pillow_was" = "1" ] && ! pillow_running; then
-        event "restore: starting pillow"
-        start pillow >/dev/null 2>&1
-        sleep 2
-    fi
-
-    if [ "$fw_was" = "1" ] && ! framework_running; then
-        fb_msg "Returning to Kindle..." "This takes about a minute"
-        event "restore: starting framework"
-        # Behaviour verified on PW4 / FW 5.18.1.1.1:
-        #  * ~60 s after `start framework`, appmgrd launches the default app (KPPMainApp = Home)
-        #    by itself and emits appActivating.
-        #  * Sending "go home" before that makes appmgrd fail and pop an "Application Error"
-        #    alert; sending it while KPPMainApp is already in front is unnecessary.
-        #  * The UI then only repaints regions it thinks changed, so force a full X redraw.
-        t0=$(date +%s)
-        lipc-wait-event -s 240 com.lab126.appmgrd appActivating > "$KD_RUN/appwait.out" 2>&1 &
-        waiter=$!
-        start framework >/dev/null 2>&1
-        wait "$waiter" 2>/dev/null
-        rm -f "$KD_RUN/appwait.out"
-        # lipc-wait-event may return early without reporting the event; poll as well.
-        i=0
-        while [ $i -lt 120 ] && [ -z "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" ]; do
-            sleep 2; i=$((i + 2))
-        done
-        sleep 6
-        app=$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)
-        if [ "$app" != "com.lab126.KPPMainApp" ]; then
-            event "restore: activeApp=$app, opening Home"
-            lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home >/dev/null 2>&1
-            i=0
-            while [ $i -lt 30 ]; do
-                sleep 2; i=$((i + 2))
-                [ "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" = "com.lab126.KPPMainApp" ] && break
-            done
-        fi
-        sleep 2
-        DISPLAY=:0 xrefresh >/dev/null 2>&1
-        sleep 3
-        DISPLAY=:0 xrefresh >/dev/null 2>&1   # second pass catches late redraws
-        event "restore: UI back after $(( $(date +%s) - t0 ))s (activeApp=$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null))"
-    elif framework_running; then
-        # UI was never stopped (e.g. `dashctl once` / `test`): just make X repaint everything.
-        DISPLAY=:0 xrefresh >/dev/null 2>&1
-    fi
-    rm -f "$KD_UISTATE"
 }

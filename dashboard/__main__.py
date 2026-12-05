@@ -4,6 +4,8 @@
   render --mock SCENARIO -o F   render a SAMPLE-data preview PNG
   render --live -o F            fetch all feeds once, then render a live PNG
   fetch                         fetch all feeds once and print the parsed data
+  setup [...]                   write config.toml (address -> coordinates/timezone); --help
+  package kindle|kobo --server-url URL -o FILE   USB install zip for a device
 """
 
 from __future__ import annotations
@@ -37,6 +39,20 @@ async def _fetch_all(cfg, use_cache: bool):
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["setup"]:
+        from .setup import main as setup_main
+        return setup_main(argv[1:])
+    if argv[:1] == ["package"]:
+        from . import client_files
+        pk = argparse.ArgumentParser(prog="python -m dashboard package")
+        pk.add_argument("platform", choices=client_files.PLATFORMS)
+        pk.add_argument("--server-url", required=True, help="http://<SERVER_LAN_IP>:8765/dashboard.png")
+        pk.add_argument("-o", "--output", type=Path, required=True)
+        pa = pk.parse_args(argv[1:])
+        pa.output.write_bytes(client_files.package_zip(pa.platform, pa.server_url))
+        print(f"wrote {pa.output}")
+        return 0
     p = argparse.ArgumentParser(prog="python -m dashboard")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
@@ -45,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--mock", choices=SCENARIOS)
     g.add_argument("--live", action="store_true")
     r.add_argument("-o", "--output", type=Path, required=True)
+    r.add_argument("--size", help="WxH, e.g. 758x1024 (default: 1072x1448)")
     sub.add_parser("fetch")
     args = p.parse_args(argv)
 
@@ -61,7 +78,11 @@ def main(argv: list[str] | None = None) -> int:
             # Do not write var/cache from the CLI: the running service owns it.
             sources = asyncio.run(_fetch_all(cfg, use_cache=False))
             model = build_live_model(cfg, sources, datetime.now(cfg.location.tz))
-        png, secs = render_png(model)
+        size = None
+        if args.size:
+            from .render import parse_size
+            size = parse_size(*map(int, args.size.lower().split("x")))
+        png, secs = render_png(model, size)
         args.output.write_bytes(png)
         print(f"wrote {args.output} ({len(png)} bytes, {secs*1000:.0f} ms, {'MOCK' if model.mock else 'LIVE'})")
         return 0

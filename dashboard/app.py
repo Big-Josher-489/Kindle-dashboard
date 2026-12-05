@@ -14,19 +14,21 @@ import asyncio
 import hashlib
 import html
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from .basemap import TileCache, plan_view
+from . import client_files
 from .config import CACHE_DIR, Config, load_config
 from .mock import SCENARIOS, build_mock_model
 from .model import build_live_model
-from .render import render_png
+from .render import parse_size, render_png
 from .sources.aircraft import AircraftSource
 from .sources.aircraft_info import AircraftInfo
 from .sources.news import NewsSource
@@ -124,31 +126,41 @@ def create_app(cfg: Config | None = None, start_scheduler: bool = True) -> FastA
             },
         )
 
+    def size_or_400(w, h):
+        try:
+            return parse_size(w, h)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
     @app.get("/dashboard.png")
     def dashboard_png(
         battery: int | None = Query(None, ge=0, le=100),
         charging: int | None = Query(None, ge=0, le=1),
         hint: str | None = Query(None, max_length=40),
+        w: int | None = Query(None, description="screen width in px (portrait)"),
+        h: int | None = Query(None, description="screen height in px (portrait)"),
     ) -> Response:
+        size = size_or_400(w, h)
         now = datetime.now(cfg.location.tz)
         model = build_live_model(cfg, rt.sources, now, battery=battery,
                                  charging=None if charging is None else bool(charging), info=rt.info,
                                  tiles=rt.tiles)
         if hint:
             model.extras["exit_hint"] = hint
-        png, secs = render_png(model)
+        png, secs = render_png(model, size)
         rt.images_served += 1
-        rt.last_client = {"at": time.time(), "battery": battery, "charging": charging}
+        rt.last_client = {"at": time.time(), "battery": battery, "charging": charging, "size": list(size)}
         log.debug("rendered live image in %.0f ms", secs * 1000)
         return png_response(png, now, mock=False)
 
     @app.get("/preview/mock.png")
-    def mock_png(scenario: str = Query("default")) -> Response:
+    def mock_png(scenario: str = Query("default"), w: int | None = Query(None), h: int | None = Query(None)) -> Response:
+        size = size_or_400(w, h)
         if scenario not in SCENARIOS:
             raise HTTPException(404, f"unknown scenario; choose one of {', '.join(SCENARIOS)}")
         now = datetime.now(cfg.location.tz)
         model = build_mock_model(now, cfg.location.latitude, cfg.location.longitude, cfg.location.name, scenario)
-        png, _ = render_png(model)
+        png, _ = render_png(model, size)
         return png_response(png, now, mock=True)
 
     @app.get("/status")
@@ -168,12 +180,67 @@ def create_app(cfg: Config | None = None, start_scheduler: bool = True) -> FastA
             }
         )
 
+    # ------------------------------------------------------------------ browser fallback
+    @app.get("/dashboard.html", response_class=HTMLResponse)
+    def dashboard_html() -> str:
+        """For devices that can't be jailbroken (any e-reader/tablet browser, incl. the Kindle
+        'Experimental Browser'). Lower quality than the native client: the browser's own UI stays
+        visible and the device may sleep. Live data only; the image is sized for the screen."""
+        return """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="600"><title>Dashboard</title>
+<style>html,body{margin:0;padding:0;background:#fff}img{display:block;width:100%;height:auto}</style>
+</head><body><img id="d" alt="dashboard" src="/dashboard.png">
+<script>
+(function(){
+  var r=window.devicePixelRatio||1, w=Math.round(screen.width*r), h=Math.round(screen.height*r);
+  if(w>h){var t=w;w=h;h=t;}
+  w=Math.max(300,Math.min(4096,w)); h=Math.max(300,Math.min(4096,h));
+  function tick(){document.getElementById('d').src='/dashboard.png?w='+w+'&h='+h+'&t='+(new Date()).getTime();}
+  tick(); setInterval(tick,60000);
+})();
+</script></body></html>"""
+
+    # ------------------------------------------------------------------ Kindle client updates
+    @app.get("/client/version")
+    def client_version() -> Response:
+        return Response(client_files.version(), media_type="text/plain")
+
+    @app.get("/client/kindle-client.tar")
+    def client_tar() -> Response:
+        """The client (bin/, share/, VERSION, etc/client.conf.default) for `dashctl update`.
+        etc/client.conf is never included, so the device's own settings are kept."""
+        data = client_files.tarball()
+        return Response(data, media_type="application/x-tar", headers={
+            "X-Content-SHA256": hashlib.sha256(data).hexdigest(),
+            "X-Client-Version": client_files.version().strip(),
+            "Cache-Control": "no-store"})
+
+    def public_base(request: Request) -> str:
+        env = os.environ.get("KD_PUBLIC_URL", "").rstrip("/")
+        if env and "<" not in env:
+            return env
+        host, port = request.url.hostname or "", request.url.port or cfg.port
+        if host in ("localhost", "127.0.0.1", "::1", "") or host.startswith("127."):
+            host = client_files.lan_ip() or host
+        return f"http://{host}:{port}"
+
+    @app.get("/client/package/{platform}.zip")
+    def client_package(platform: str, request: Request) -> Response:
+        """USB install package with this server's address filled in."""
+        if platform not in client_files.PLATFORMS:
+            raise HTTPException(404, "unknown platform")
+        data = client_files.package_zip(platform, f"{public_base(request)}/dashboard.png")
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{platform}-dashboard-{client_files.version().strip()}.zip"'})
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True}
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
+    def index(request: Request) -> str:
+        base = public_base(request)
         links = " · ".join(f'<a href="?mock={s}">{s}</a>' for s in SCENARIOS)
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Kindle Dashboard preview</title><meta name="viewport" content="width=device-width">
@@ -186,6 +253,15 @@ def create_app(cfg: Config | None = None, start_scheduler: bool = True) -> FastA
 </style></head><body>
 <h1 style="font-size:20px">Kindle Dashboard — {html.escape(cfg.location.name)}</h1>
 <p>Live image (what the Kindle downloads) refreshes every 60 s. Sample-data previews: {links}</p>
+<details><summary><b>Set up a device</b></summary>
+<ul>
+<li><b>Jailbroken Kindle:</b> <a href="/client/package/kindle.zip">kindle package (.zip)</a>. Unzip it onto the Kindle over USB
+ (INSTALL.txt inside), or use <code>./deploy/kindle-deploy.sh</code> over SSH.</li>
+<li><b>Kobo</b> (experimental): <a href="/client/package/kobo.zip">kobo package (.zip)</a>.</li>
+<li><b>Any other e-reader/tablet browser</b> (no jailbreak): open <a href="/dashboard.html">{html.escape(base)}/dashboard.html</a>.</li>
+<li>Client setting: <code>SERVER_URL="{html.escape(base)}/dashboard.png"</code>. Allow each device through the firewall:
+ <code>sudo ufw allow from &lt;DEVICE_IP&gt; to any port {cfg.port} proto tcp</code>.</li>
+</ul></details>
 <div class="wrap"><img id="img" alt="dashboard" src="/dashboard.png">
 <pre id="st">loading status…</pre></div>
 <script>

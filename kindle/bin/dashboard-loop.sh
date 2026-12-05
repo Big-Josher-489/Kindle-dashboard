@@ -1,9 +1,11 @@
 #!/bin/sh
-# Kindle dashboard main loop. Started (detached) by `dashctl start`; do not run directly.
-# Downloads a finished PNG from the Ubuntu host every minute, validates it and shows it with FBInk.
+# E-reader dashboard main loop. Started (detached) by `dashctl start`; do not run directly.
+# Downloads a finished PNG (sized for this screen) from the server every minute, validates it
+# and shows it with FBInk. Device specifics: bin/platform-*.sh.
 
-KD_HOME="${KD_HOME:-/mnt/us/kindle-dashboard}"
+[ -n "$KD_HOME" ] || KD_HOME=$(cd "$(dirname "$0")/.." && pwd)
 . "$KD_HOME/bin/common.sh"
+need_server
 
 CUR="$KD_RUN/current.png"
 PART="$KD_RUN/next.png.part"
@@ -31,6 +33,7 @@ echo $$ > "$KD_PIDFILE"
 reap_helpers
 
 [ -n "$FBINK" ] || { event "FATAL: fbink not found"; exit 1; }
+{ [ -n "$SCREEN_W" ] && [ -n "$SCREEN_H" ]; } || { event "FATAL: screen size unknown (run dashctl doctor)"; exit 1; }
 
 WATCHERS=""
 SLEEP_PID=""
@@ -64,111 +67,40 @@ RELOAD=0
 trap 'RELOAD=1' USR2     # dashctl reload: re-exec the (updated) script, keep the screen
 
 rotate_logs
-event "starting (pid $$, server $SERVER_URL, fbink $FBINK)"
+event "starting (pid $$, $PLAT_NAME, ${SCREEN_W}x${SCREEN_H}, mode $SCREEN_MODE, server $SERVER_URL, fbink $FBINK)"
 
-# ---- take over the screen (remember previous state for restore) -----------------------
-# SCREEN_MODE=overlay   : keep the Kindle UI running underneath; park it on an inert blank
-#                         webview (as Jobman does) and stop only the status bar. Exit ~5 s.
-# SCREEN_MODE=exclusive : stop the framework (+ pillow). Nothing can draw over the
-#                         dashboard, but returning to the UI takes ~75 s (cvm cold start).
-PREV_PSS=$(lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null || echo 0)
-FW=0; framework_running && FW=1
-PL=0; pillow_running && PL=1
-SB=0; statusbar_running && SB=1
-MODE="$SCREEN_MODE"
-[ "$FW" = 1 ] || MODE=exclusive     # UI already down (e.g. restart after a crash)
-if [ ! -f "$KD_UISTATE" ]; then
-    printf 'SCREEN_MODE_USED=%s\nPREV_PREVENT_SCREENSAVER=%s\nFRAMEWORK_WAS_RUNNING=%s\nPILLOW_WAS_RUNNING=%s\nSTATUSBAR_WAS_RUNNING=%s\n' \
-        "$MODE" "${PREV_PSS:-0}" "$FW" "$PL" "$SB" > "$KD_UISTATE"
-else
-    MODE=$(sed -n 's/^SCREEN_MODE_USED=//p' "$KD_UISTATE"); MODE=${MODE:-exclusive}
-fi
-# Let the Library's scriptlet launcher finish first (as Jobman does).
-sleep 3
-# Keep the Kindle awake:
-#  overlay   - reset powerd's idle timer every cycle (touchScreenSaverTimeout). The power
-#              button keeps working (sleep screen; we pause drawing until wake-up).
-#  exclusive - preventScreenSaver=1 (powerd then ignores the power button; there is no
-#              UI to draw a sleep screen anyway).
-keep_awake() {
-    if [ "$MODE" = overlay ]; then
-        lipc-set-prop com.lab126.powerd touchScreenSaverTimeout 1 2>/dev/null
-    fi
-}
-if [ "$MODE" = overlay ]; then
-    # Use the user's own setting (saved at first takeover), so the power button works.
-    saved=$(sed -n 's/^PREV_PREVENT_SCREENSAVER=//p' "$KD_UISTATE" 2>/dev/null)
-    lipc-set-prop com.lab126.powerd preventScreenSaver "${saved:-0}" 2>/dev/null
-else
-    lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
-fi
-keep_awake
-if [ "$MODE" = overlay ]; then
-    event "overlay mode: parking UI on a blank webview, stopping status bar"
-    [ "$SB" = 1 ] && stop statusbar >/dev/null 2>&1
-    lipc-set-prop com.lab126.appmgrd start "app://com.lab126.webview/?url=x" >/dev/null 2>&1
-    i=0
-    while [ $i -lt 15 ]; do
-        [ "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" = "com.lab126.webview" ] && break
-        sleep 1; i=$((i + 1))
-    done
-    sleep 2   # let the webview finish drawing before we draw over it
-elif [ "$FW" = 1 ]; then
-    event "exclusive mode: stopping framework (UI)"
-    stop framework >/dev/null 2>&1
-    # appmgrd reports the killed home app as an abnormal exit and queues an
-    # "Application Error" alert in pillow; restarting pillow on exit discards it.
-    if [ "$PL" = 1 ]; then
-        sleep 2
-        event "stopping pillow (alerts/status bar)"
-        stop pillow >/dev/null 2>&1
-    fi
-    sleep 2
-fi
+# ---- take over the screen (previous state is remembered for restore) ---------------------
+plat_takeover
 "$FBINK" -q -c -f >/dev/null 2>&1
 
 # ---- watchers --------------------------------------------------------------------------
 MAIN=$$
-TOUCH_DEV=$(touch_device); [ -n "$TOUCH_DEV" ] || TOUCH_DEV=/dev/input/event2
-if [ "$TOUCH_EXIT" = 1 ] && [ -c "$TOUCH_DEV" ]; then
+EXIT_DEV=${DET_EXIT_DEV:-$(touch_device)}
+if [ "$EXIT_ON_INPUT" = 1 ] && [ -c "$EXIT_DEV" ]; then
     (
-        sleep 5   # ignore the tap that launched us
-        # Any touch event (the first 16-byte input_event) ends the dashboard, except while
+        sleep 5   # ignore the tap/press that launched us
+        # Any input event (the first 16-byte input_event) ends the dashboard, except while
         # paused (sleep screen) or within 5 s of waking up.
         while :; do
-            dd if="$TOUCH_DEV" of=/dev/null bs=16 count=1 2>/dev/null 9>&- &
+            dd if="$EXIT_DEV" of=/dev/null bs=16 count=1 2>/dev/null 9>&- &
             echo $! > "$KD_RUN/touch.pid"
             wait $! || exit 0
             woke=$(cat "$KD_RUN/woke" 2>/dev/null || echo 0)
             if [ -f "$KD_RUN/paused" ] || [ $(( $(date +%s) - ${woke:-0} )) -lt 5 ]; then
                 sleep 1; continue
             fi
-            printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "touch detected on $TOUCH_DEV -> exit" >> "$KD_LOG"
+            printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "input on $EXIT_DEV -> exit" >> "$KD_LOG"
             rm -f "$KD_RUN/touch.pid"
             kill -TERM "$MAIN" 2>/dev/null
             exit 0
         done
     ) 9>&- &
     WATCHERS="$WATCHERS $!"
-    log "touch-exit watcher on $TOUCH_DEV"
+    log "exit watcher on $EXIT_DEV (${DET_EXIT_KIND:-touch})"
+else
+    log "no exit input watcher (EXIT_ON_INPUT=$EXIT_ON_INPUT, device '${EXIT_DEV}'); stop via dashctl/launcher"
 fi
-# Power button / screensaver: redraw immediately when the device wakes up again.
-rm -f "$KD_RUN/power.fifo"; mkfifo "$KD_RUN/power.fifo"
-lipc-wait-event -m com.lab126.powerd '*' > "$KD_RUN/power.fifo" 2>/dev/null 9>&- &
-echo $! > "$KD_RUN/lipcwait.pid"
-(
-    while read -r ev _; do
-        case "$ev" in
-            goingToScreenSaver|outOfScreenSaver|readyToSuspend|resuming)
-                printf '%s power event: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$ev" >> "$KD_LOG" ;;
-        esac
-        case "$ev" in
-            goingToScreenSaver) : > "$KD_RUN/paused" ;;
-            outOfScreenSaver) date +%s > "$KD_RUN/woke"; rm -f "$KD_RUN/paused"; kill -USR1 "$MAIN" 2>/dev/null ;;
-        esac
-    done < "$KD_RUN/power.fifo"
-) 9>&- &
-WATCHERS="$WATCHERS $!"
+plat_start_power_watch "$MAIN"
 echo "$WATCHERS" > "$KD_RUN/watchers.pid"
 
 # ---- helpers ---------------------------------------------------------------------------
@@ -180,30 +112,20 @@ png_dims() {   # prints "W H" from the IHDR chunk, or nothing
     echo "$(( ($1<<24) + ($2<<16) + ($3<<8) + $4 )) $(( ($5<<24) + ($6<<16) + ($7<<8) + $8 ))"
 }
 
-ensure_wifi() {
-    st=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
-    [ "$st" = "CONNECTED" ] && return 0
-    log "wifi state: ${st:-unknown}; asking connection manager to reconnect"
-    [ "$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null)" = "1" ] || lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
-    lipc-set-prop com.lab126.cmd ensureConnection "wifi" 2>/dev/null
-    return 1
-}
+ensure_wifi() { plat_wifi_ok || { plat_wifi_reconnect; return 1; }; }
 
 fetch() {   # -> 0 and $PART validated, or 1 with $FETCH_ERR
     rm -f "$PART" "$HDRS"
-    batt=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
-    chg=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)
+    batt=$(plat_battery)
+    chg=$(plat_charging)
     hint=$(printf '%s' "$EXIT_HINT" | sed 's/ /%20/g')
-    [ "$TOUCH_EXIT" = 1 ] || hint=""
-    url="$SERVER_URL?battery=${batt:-}&charging=${chg:-}&hint=$hint"
-    code=$(curl -sS -o "$PART" -D "$HDRS" -w '%{http_code}' \
-        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "$url" 2>>"$KD_LOG")
-    rc=$?
-    if [ $rc -ne 0 ]; then FETCH_ERR="curl exit $rc"; return 1; fi
-    if [ "$code" != "200" ]; then FETCH_ERR="HTTP $code"; return 1; fi
+    [ "$EXIT_ON_INPUT" = 1 ] || hint=""
+    url="$SERVER_URL?battery=${batt:-}&charging=${chg:-}&hint=$hint&w=$SCREEN_W&h=$SCREEN_H"
+    http_get "$url" "$PART" "$HDRS" || { FETCH_ERR="download failed (network)"; return 1; }
+    if [ "$HTTP_CODE" != "200" ]; then FETCH_ERR="HTTP $HTTP_CODE"; return 1; fi
     dims=$(png_dims "$PART") || { FETCH_ERR="not a PNG"; return 1; }
-    [ "$dims" = "$EXPECT_W $EXPECT_H" ] || { FETCH_ERR="unexpected size $dims"; return 1; }
-    want=$(tr -d '\r' < "$HDRS" | awk -F': ' 'tolower($1)=="x-content-sha256"{print $2}')
+    [ "$dims" = "$SCREEN_W $SCREEN_H" ] || { FETCH_ERR="unexpected size $dims (screen ${SCREEN_W}x$SCREEN_H; old server?)"; return 1; }
+    want=$(header x-content-sha256 "$HDRS")
     if [ -n "$want" ]; then
         got=$(sha256sum "$PART" | cut -d' ' -f1)
         [ "$got" = "$want" ] || { FETCH_ERR="checksum mismatch"; return 1; }
@@ -223,15 +145,17 @@ show() {   # $1 = full|partial
 }
 
 offline_banner() {   # inverted 2-row bar replacing the footer band at the bottom
-    # This FBInk build's default font is 8x8; at scale 3 a cell is 24x24 px and the
-    # screen is 44 columns wide. Rows -2/-1 (counted from the bottom) cover y ~1396-1444.
+    # FBInk's default font is 8x8 px; at scale FB_SCALE a cell is 8*FB_SCALE px (24 px at
+    # scale 3 on a 1072 px screen = 44 columns). Rows -2/-1 are counted from the bottom.
     msg="OFFLINE since $1 - retrying"
-    cols=$(( EXPECT_W / 24 ))
+    cols=$(( SCREEN_W / (8 * FB_SCALE) ))
+    [ ${#msg} -gt "$cols" ] && msg="OFFLINE $1"
     pad=$(( (cols - ${#msg}) / 2 )); [ $pad -lt 0 ] && pad=0
-    line=$(printf "%${pad}s%s%$(( cols - pad - ${#msg} ))s" "" "$msg" "")
+    rest=$(( cols - pad - ${#msg} )); [ $rest -lt 0 ] && rest=0
+    line=$(printf "%${pad}s%s%${rest}s" "" "$msg" "")
     blank=$(printf "%${cols}s" "")
-    "$FBINK" -q -h -y -2 -S 3 "$blank" >/dev/null 2>&1
-    "$FBINK" -q -h -y -1 -S 3 "$line" >/dev/null 2>&1
+    "$FBINK" -q -h -y -2 -S "$FB_SCALE" "$blank" >/dev/null 2>&1
+    "$FBINK" -q -h -y -1 -S "$FB_SCALE" "$line" >/dev/null 2>&1
 }
 
 # ---- main loop -------------------------------------------------------------------------
@@ -277,7 +201,7 @@ while :; do
             "$(sed -n 's/^last_ok=//p' "$KD_STATE" 2>/dev/null)" "$ok_count" "$fails" "$FETCH_ERR" > "$KD_STATE"
     fi
 
-    [ -f "$KD_RUN/paused" ] || keep_awake
+    [ -f "$KD_RUN/paused" ] || plat_keep_awake
     # Sleep until just after the next minute boundary (server renders the current minute).
     now=$(date +%s)
     if [ "$INTERVAL" -eq 60 ]; then
@@ -295,10 +219,7 @@ while :; do
     if [ "$WAKE" = 1 ] && [ ! -f "$KD_RUN/paused" ]; then
         log "woke up (power event): full refresh"
         force_full=1
-        i=0   # give Wi-Fi a moment to reconnect after sleep
-        while [ $i -lt 20 ] && [ "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" != "CONNECTED" ]; do
-            sleep 1; i=$((i + 1))
-        done
+        plat_after_wake
     fi
     if [ "$RELOAD" = 1 ]; then
         event "reloading client script (version $(cat "$KD_HOME/VERSION" 2>/dev/null))"
@@ -307,6 +228,6 @@ while :; do
         done
         for p in $WATCHERS; do kill "$p" 2>/dev/null; done
         rm -f "$KD_RUN/watchers.pid" "$KD_RUN/power.fifo"
-        exec sh "$KD_HOME/bin/dashboard-loop.sh"
+        exec sh "$KD_HOME/bin/dashboard-loop.sh"   # re-reads config + device.conf
     fi
 done

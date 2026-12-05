@@ -705,7 +705,53 @@ def to_png(im: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def render_png(model: DashboardModel) -> tuple[bytes, float]:
+# ----------------------------------------------------------------------------- screen sizes
+# The layout is designed at W x H (Kindle Paperwhite 3/4, 300 ppi). Kindles of this shape are all
+# about 3.6" wide, so scaling the finished page to another resolution keeps text at the same
+# *physical* size. Supported range for requested sizes:
+MIN_SIDE, MAX_SIDE = 300, 4096
+COMPACT_SCALE = 0.7      # below this (e.g. 600x800, 758x1024) the map is replaced by the radar
+
+
+def parse_size(w: int | None, h: int | None) -> tuple[int, int]:
+    """Validated target size; (W, H) when not given."""
+    if w is None and h is None:
+        return W, H
+    if w is None or h is None:
+        raise ValueError("give both w and h")
+    w, h = int(w), int(h)
+    if not (MIN_SIDE <= w <= MAX_SIDE and MIN_SIDE <= h <= MAX_SIDE):
+        raise ValueError(f"size must be within {MIN_SIDE}..{MAX_SIDE} px")
+    if w > h:
+        raise ValueError("only portrait screens are supported (w <= h)")
+    return w, h
+
+
+def scale_for(size: tuple[int, int]) -> float:
+    return min(size[0] / W, size[1] / H)
+
+
+def fit_to_screen(im: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Scale the W x H design to `size`, keeping its aspect ratio (white letterbox), and snap
+    to 16 greys. Upscaling (> 1072 px wide) gets a light sharpen."""
+    if im.size == size:
+        return im
+    s = scale_for(size)
+    nw, nh = max(1, round(W * s)), max(1, round(H * s))
+    out = im.resize((nw, nh), Image.Resampling.LANCZOS)
+    if s > 1.0:
+        out = out.filter(ImageFilter.UnsharpMask(radius=1.0 * s, percent=80, threshold=1))
+    canvas = Image.new("L", size, WHITE)
+    canvas.paste(out, ((size[0] - nw) // 2, (size[1] - nh) // 2))
+    return quantize16(canvas)
+
+
+def render_png(model: DashboardModel, size: tuple[int, int] | None = None) -> tuple[bytes, float]:
     t0 = time.perf_counter()
-    png = to_png(render(model))
+    size = size or (W, H)
+    if scale_for(size) < COMPACT_SCALE and isinstance(model.aircraft, AircraftView) and model.aircraft.map_image:
+        import dataclasses
+
+        model = dataclasses.replace(model, aircraft=dataclasses.replace(model.aircraft, map_image=None))
+    png = to_png(fit_to_screen(render(model), size))
     return png, time.perf_counter() - t0

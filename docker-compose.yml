@@ -1,0 +1,21 @@
+# docker compose up -d     -> http://<SERVER_LAN_IP>:8765/
+# Before the first start:  cp config.example.toml config.toml  (fill in the placeholders,
+# or run `python -m dashboard setup`), and optionally cp .env.example .env
+services:
+  dashboard:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8765:8765"            # firewall this to your e-readers' IPs
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - dashboard-data:/data   # caches (feeds, aircraft lookups, map tiles)
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Address your e-readers use to reach this server (the container can't see the host's
+      # LAN IP). Used for the USB packages and the setup page.
+      KD_PUBLIC_URL: "http://<SERVER_LAN_IP>:8765"
+volumes:
+  dashboard-data:

@@ -1,9 +1,11 @@
 # Kindle e-ink dashboard
 
-A black-on-white e-ink dashboard for a jailbroken **Kindle Paperwhite 4** (1072×1448). A small
-server on any always-on Linux machine on your LAN fetches the data and renders the whole page as a
-greyscale PNG. The Kindle runs a small POSIX-sh loop that downloads the image once a minute and draws
-it with FBInk.
+[![tests](https://github.com/Big-Josher-489/Kindle-dashboard/actions/workflows/tests.yml/badge.svg)](https://github.com/Big-Josher-489/Kindle-dashboard/actions/workflows/tests.yml)
+
+A black-on-white e-ink dashboard for old e-readers. A small server on any always-on machine on your LAN
+fetches the data and renders the whole page as a greyscale PNG **sized for each screen**. The e-reader runs
+a small POSIX-sh loop that downloads the image once a minute and draws it with FBInk. Devices that can't be
+jailbroken can open a web page instead.
 
 The page shows a large clock, the date, local weather (Open-Meteo), one headline from an RSS feed of
 your choice, and the **nearest tracked aircraft** (OpenSky): callsign, airline, type, observed take-off
@@ -15,103 +17,158 @@ client in `.env` it switches to every 60 s.
 ![sample](preview/mock-default.png)
 *(Sample data. Every preview is bannered "SAMPLE DATA"; the live image never uses mock data.)*
 
-> **Status / handoff:** this works end to end on one Kindle in one city. Making it work cleanly for any
-> city (map tiles outside the Netherlands, address lookup, and so on) is described in **[HANDOFF.md](HANDOFF.md)**.
+> **Status / handoff:** this works end to end on one Kindle Paperwhite 4 in one city. Other devices are
+> supported by detection but untested (see the table below). Work still open, such as map tiles outside the
+> Netherlands, is described in **[HANDOFF.md](HANDOFF.md)**.
 
 ```
-Server (systemd user service, :8765)                      Kindle (root, /mnt/us/kindle-dashboard)
+Server (systemd service or Docker, :8765)                 E-reader (/mnt/us/kindle-dashboard on Kindle)
   scheduler ── Open-Meteo   every 15 min  ┐                  dashboard-loop.sh (every minute)
-            ── RSS feed     every 15 min  ├─ var/cache  ◄──  curl /dashboard.png → validate → fbink
+            ── RSS feed     every 15 min  ├─ var/cache  ◄──  GET /dashboard.png?w=..&h=.. → validate → fbink
             ── OpenSky      5 min anon / 60 s OAuth2 ┘
-  GET /dashboard.png  → renders now (≈50 ms)
+  GET /dashboard.png?w=&h=  → renders for that screen (≈50–250 ms)
+  GET /dashboard.html       → self-refreshing page for any browser
+  GET /client/package/kindle.zip | kobo.zip  → USB install, server address filled in
 ```
+
+## Device compatibility
+
+| Device | How | Status |
+|---|---|---|
+| Kindle Paperwhite 4 (10th gen), FW 5.18.1 | jailbreak + KUAL/KMC + FBInk | **Tested**: start/stop, tap to exit, power button, boot start, update |
+| Other jailbroken Kindles, FW 5.x (PW2/3/5, Voyage, Oasis, Basic, Scribe) | same | **Untested.** Screen size, touch and mode are detected; the image is rendered for the detected size. Run `dashctl doctor` and please report. |
+| Kindles without touch (K4, Kindle Keyboard), FW < 5 | same; `SCREEN_MODE=legacy` | **Untested.** Exit with a page-turn button. |
+| Kobo (with NickelMenu + FBInk) | `kobo.zip` package | **Experimental, untested** |
+| Anything with a browser (unjailbroken Kindle, PocketBook, reMarkable, tablets) | `http://<SERVER_LAN_IP>:8765/dashboard.html` | Works in desktop browsers; e-reader browsers untested. The device sleeps as it normally would. |
+
+Supported screen sizes: 300–4096 px, portrait. Below 70 % of the 1072×1448 design (for example 600×800),
+the radar replaces the map and small text gets tight.
+
+Please report devices with [the device report template](.github/ISSUE_TEMPLATE/device_report.md): paste
+the output of `dashctl doctor`.
 
 ## Requirements
 
-* **Kindle:** Paperwhite 4 (other models need layout work), jailbroken, with KUAL/KMC, **FBInk**, and an SSH
-  server (for example Jobman's Wi-Fi SSH) so you can deploy over the LAN. The client was developed on
-  firmware 5.18.1; see CLAUDE.md for the device facts it relies on.
-* **Server:** Linux with Python 3.11+ and systemd (user services), on the same LAN, awake and on mains power.
+* **E-reader:** a jailbroken Kindle with KUAL or KMC and **FBInk**, or a Kobo with NickelMenu and FBInk.
+  SSH is optional: you can install over USB.
+* **Server:** Python 3.11+ (Linux with systemd user services), or Docker on anything (Raspberry Pi, NAS,
+  macOS, Windows). It must be on the same LAN, awake, and on mains power.
 
-## Setup
+## Server setup
 
 ```sh
-git clone <REPO_URL> kindle-eink-dashboard && cd kindle-eink-dashboard
+git clone https://github.com/Big-Josher-489/Kindle-dashboard.git && cd Kindle-dashboard
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
-cp config.example.toml config.toml && $EDITOR config.toml     # replace every "<...>" placeholder
-cp .env.example .env && chmod 600 .env                         # optional: OpenSky credentials, contact
-.venv/bin/pytest                                               # tests use tests/test-config.toml
-.venv/bin/python -m dashboard render --mock default -o /tmp/mock.png   # SAMPLE preview
-.venv/bin/python -m dashboard render --live -o /tmp/live.png           # one-off live render
-./deploy/install-service.sh                                    # systemd user service + lingering
+.venv/bin/python -m dashboard setup        # asks for an address → writes config.toml (see below)
+cp .env.example .env && chmod 600 .env     # optional: OpenSky credentials, contact
+.venv/bin/pytest                           # tests use tests/test-config.toml
+./deploy/install-service.sh                # systemd user service + lingering
 ```
 
-Firewall the port to the Kindle only (no router port forwarding is needed or wanted):
+`setup` geocodes your address with OpenStreetMap Nominatim (it asks first, because the address is sent to
+nominatim.openstreetmap.org) and looks up the timezone. If you'd rather send nothing, run
+`setup --lat <LAT> --lon <LON> --name "<NAME>" --timezone <TZ>`, or copy `config.example.toml` to
+`config.toml` and replace every `"<...>"` placeholder yourself.
+
+**Docker** instead of systemd:
 ```sh
-sudo ufw allow from <KINDLE_LAN_IP> to any port 8765 proto tcp
+.venv/bin/python -m dashboard setup         # or fill in config.toml by hand
+$EDITOR docker-compose.yml                  # KD_PUBLIC_URL: http://<SERVER_LAN_IP>:8765
+docker compose up -d
 ```
 
-Kindle side:
-1. Set up key-based SSH to the Kindle and add a `Host kindle` entry for it in `~/.ssh/config`
-   (`HostName <KINDLE_LAN_IP>`, `User root`, `IdentityFile <YOUR_KEY>`). The deploy scripts use the alias
-   `kindle`; override it with `KINDLE=<alias>`.
-2. In `kindle/etc/client.conf` set `SERVER_URL="http://<SERVER_LAN_IP>:8765/dashboard.png"`. The client
-   refuses to start while the placeholder is still there.
-3. Run `./deploy/kindle-deploy.sh`. This copies the client to `/mnt/us/kindle-dashboard` and installs the Library
-   scriptlets "Dashboard - Start" and "Dashboard - Stop".
-4. Test the exit path first: start from the Library, then tap the screen. Home should return in about 10 s.
+**Firewall** the port to your e-readers only (no router port forwarding is needed or wanted):
+```sh
+sudo ufw allow from <DEVICE_IP> to any port 8765 proto tcp
+```
+
+Open `http://<SERVER_LAN_IP>:8765/` on your computer: it shows the live image, sample previews and a
+**Set up a device** section with the download links.
+
+## Device setup
+
+**Kindle over USB (no SSH needed):**
+1. Download `http://<SERVER_LAN_IP>:8765/client/package/kindle.zip`. It already contains your server's address.
+2. Connect the Kindle by USB and copy everything in the zip to the top level of the Kindle drive.
+3. On the Kindle, open KUAL → **Dashboard** → **Check this device (doctor)**, then **Start dashboard**.
+   Without KUAL, use the Library items "Dashboard - Start" and "Dashboard - Stop" (they need KMC's
+   SH_Integration).
+4. Test the exit path first: tap the screen (non-touch models: press a page-turn button). The Kindle UI
+   returns in about 10 s.
+
+**Kindle over SSH:** set up key-based SSH with a `Host kindle` entry in `~/.ssh/config`
+(`HostName <KINDLE_LAN_IP>`, `User root`, `IdentityFile <YOUR_KEY>`), then run:
+```sh
+SERVER_URL=http://<SERVER_LAN_IP>:8765/dashboard.png ./deploy/kindle-deploy.sh
+```
+This keeps an existing `etc/client.conf`, installs the KUAL menu and the Library scriptlets, and runs `doctor`.
+
+**Kobo (experimental):** download `kobo.zip` and copy its `.adds` folder to the Kobo. NickelMenu then
+shows "Dashboard - Start/Stop/Doctor". Read `INSTALL.txt` inside the zip.
+
+**Any browser:** open `http://<SERVER_LAN_IP>:8765/dashboard.html`. It requests an image for the
+browser's own screen size and refreshes every minute.
 
 ## Daily use
 
 | What | How |
 |---|---|
-| Start on the Kindle | Library → **Dashboard - Start**, or `ssh kindle /mnt/us/kindle-dashboard/bin/dashctl start` |
-| Stop / back to Kindle | **Tap the screen**, or `ssh kindle /mnt/us/kindle-dashboard/bin/dashctl stop`. Home returns in about 10 s (overlay mode, the default). In exclusive mode it takes about 75 s. |
-| Status / logs | `ssh kindle /mnt/us/kindle-dashboard/bin/dashctl status` · `… dashctl logs 50` |
-| Emergency UI restore | `ssh kindle /mnt/us/kindle-dashboard/bin/dashctl restore`. As a last resort, hold the power button for about 40 s to reboot; the dashboard does not autostart unless boot start is enabled. |
+| Start | KUAL → Dashboard → **Start**, Library → **Dashboard - Start**, or `ssh kindle sh /mnt/us/kindle-dashboard/bin/dashctl start` |
+| Stop / back to the Kindle | **Tap the screen**, KUAL → **Stop**, or `dashctl stop`. Home returns in about 10 s (overlay mode, the default). In exclusive mode it takes about 75 s. |
+| Check the device | KUAL → **Check this device**, or `dashctl doctor` |
+| Status / logs | `dashctl status` · `dashctl logs 50` |
+| Update the client | KUAL → **Update client from server**, or `dashctl update` (checks the SHA-256, keeps your `client.conf`, makes a backup) |
+| Emergency UI restore | KUAL → **Restore Kindle UI**, or `dashctl restore`. As a last resort, hold the power button for about 40 s to reboot; the dashboard does not autostart unless boot start is enabled. |
 | Desktop preview | `http://<SERVER_LAN_IP>:8765/` (live), `/?mock=long\|empty\|missing\|stale\|night` (SAMPLE data) |
-| Server status | `curl -s localhost:8765/status \| python3 -m json.tool` |
-| Server logs | `journalctl --user -u kindle-dashboard -f` |
+| Server status | `curl -s localhost:8765/status \| python3 -m json.tool` (shows each device's last request and size) |
+| Server logs | `journalctl --user -u kindle-dashboard -f` (or `docker compose logs -f`) |
 | Restart server | `systemctl --user restart kindle-dashboard` (after editing code or config) |
 
-**The server must stay awake and on the LAN.** If it sleeps, the Kindle keeps the last good image with an
+**The server must stay awake and on the LAN.** If it sleeps, the e-reader keeps the last good image with an
 **OFFLINE since HH:MM** bar and recovers by itself. On a laptop, disable idle suspend on AC and set
 `HandleLidSwitch=ignore` (logind) if the lid will be closed.
 
-**Power button:** in overlay mode the power button works normally. Drawing pauses on the sleep screen, and
-waking triggers a full redraw. The dashboard keeps the Kindle awake by resetting powerd's idle timer each minute.
-In exclusive mode `preventScreenSaver=1` is used, and powerd ignores the button.
+**Power button (Kindle):** in overlay mode the power button works normally. Drawing pauses on the sleep
+screen, and waking triggers a full redraw. The dashboard keeps the Kindle awake by resetting powerd's idle
+timer each minute. In exclusive mode `preventScreenSaver=1` is used, and powerd ignores the button.
 
 **Power:** this is a plugged-in mode. Wi-Fi stays on and the screen updates every minute, so on battery the
-Kindle lasts days, not weeks. The footer shows the battery level.
+device lasts days, not weeks. The footer shows the battery level.
 
 ## Configuration
 
-* **`config.toml`** (server, gitignored; copied from `config.example.toml`): location name, coordinates and
-  timezone, RSS feed, intervals, aircraft radius, map on/off. Placeholders (`"<...>"`) are refused at startup.
-  Get coordinates from any map (right-click → coordinates), or see HANDOFF.md for planned address lookup.
+* **`config.toml`** (server, gitignored; written by `setup` or copied from `config.example.toml`): location
+  name, coordinates and timezone, RSS feed, intervals, aircraft radius, map on/off. Placeholders (`"<...>"`)
+  are refused at startup.
 * **`.env`** (server, gitignored, mode 600), all optional:
   * `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`: create an API client at opensky-network.org → Account →
     API Client. Polling then switches from 300 s to 60 s (about 1,440 of 4,000 daily credits).
-  * `KD_CONTACT`: a URL or e-mail added to the HTTP User-Agent (some map and geocoding services require one).
-* **`kindle/etc/client.conf`** (Kindle): `SERVER_URL`, full-refresh cadence (default every 30 updates),
-  tap-to-exit, offline-banner threshold, and `SCREEN_MODE`:
-  * `overlay` (default): the Kindle UI keeps running underneath, parked on a blank webview as Jobman does.
-    Only the status bar is paused. Exit takes about 10 s.
-  * `exclusive`: the Kindle UI (`framework`) and `pillow` are stopped, so nothing can draw over the dashboard.
-    Exit takes about 75 s. After editing, run `./deploy/kindle-deploy.sh`.
+  * `KD_CONTACT`: a URL or e-mail added to the HTTP User-Agent (Nominatim and some map services require one).
+  * `KD_PUBLIC_URL`: the address devices use for this server, if it can't be detected (Docker, reverse proxy).
+* **`etc/client.conf`** (on the device; editable over USB). Most values are `auto`, filled in from what
+  `dashctl doctor` detects and writes to `etc/device.conf`:
+  * `SERVER_URL`, the full-refresh cadence (default every 30 updates) and the offline-banner threshold.
+  * `SCREEN_W` / `SCREEN_H`: auto-detected.
+  * `EXIT_ON_INPUT`: tap, or a page-turn button on models without touch.
+  * `SCREEN_MODE`:
+    * `overlay` (Kindle FW 5.x default): the Kindle UI keeps running underneath, parked on a blank webview as
+      Jobman does. Only the status bar is paused. Exit takes about 10 s. If the blank page doesn't come up,
+      the client falls back to `exclusive`.
+    * `exclusive`: the Kindle UI (`framework`) and `pillow` are stopped, so nothing can draw over the
+      dashboard. Exit takes about 75 s.
+    * `legacy` (FW < 5, untested) or `pause` (Kobo, experimental).
   Give the server a DHCP reservation so `SERVER_URL` keeps working.
 
 ## Update / uninstall
 
 ```sh
 git pull && systemctl --user restart kindle-dashboard        # server
-./deploy/kindle-deploy.sh                                     # Kindle (backs up first; reloads if running)
+ssh kindle sh /mnt/us/kindle-dashboard/bin/dashctl update      # Kindle: or KUAL → Update, or ./deploy/kindle-deploy.sh
 
-./deploy/kindle-uninstall.sh                                  # Kindle: stop, restore UI, remove files + scriptlets
+./deploy/kindle-uninstall.sh                                  # Kindle: stop, restore UI, remove files, scriptlets, KUAL menu
 systemctl --user disable --now kindle-dashboard && rm ~/.config/systemd/user/kindle-dashboard.service
 systemctl --user daemon-reload
-sudo ufw delete allow from <KINDLE_LAN_IP> to any port 8765 proto tcp
+sudo ufw delete allow from <DEVICE_IP> to any port 8765 proto tcp
 ```
 
 ## Optional: start on boot
@@ -127,7 +184,7 @@ is ready, so the normal UI always comes up first. To skip one boot without SSH, 
 
 ## Backup and rollback
 
-* **Kindle:** every deploy saves the previous client as `/mnt/us/kindle-dashboard-backup.tar`. To roll back:
+* **Kindle:** every deploy and `dashctl update` saves the previous client as `/mnt/us/kindle-dashboard-backup.tar`. To roll back:
   ```sh
   ssh kindle 'sh /mnt/us/kindle-dashboard/bin/dashctl stop; cd /mnt/us && rm -rf kindle-dashboard && tar -xf kindle-dashboard-backup.tar'
   ```
@@ -201,7 +258,7 @@ is ready, so the normal UI always comes up first. To skip one boot without SSH, 
   * On exit, the status bar or UI, the screensaver setting and the Home screen are restored, followed by a full
     X redraw (`xrefresh`). This also works after a crash: `dashctl stop` restores leftover state.
 
-Fonts: Inter and Source Serif 4, both under the SIL Open Font License 1.1 (see `fonts/`).
+Code: [MIT](LICENSE). Fonts: Inter and Source Serif 4, both under the SIL Open Font License 1.1 (see `fonts/`).
 Data: © Open-Meteo.com (CC BY 4.0), your chosen news feed (its own terms), OpenSky Network, adsbdb.com,
 hexdb.io, OurAirports (public domain), PDOK/Kadaster maps (CC BY 4.0). Aircraft photos (optional) © their
 photographers via airport-data.com. Respect each provider's terms; this is meant for a private display.

@@ -1,0 +1,21 @@
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: BusyBox (for the device-client shell tests)
+        run: sudo apt-get update && sudo apt-get install -y busybox
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Shell syntax (BusyBox sh)
+        run: for f in kindle/bin/*.sh kindle/bin/dashctl kindle/documents/*.sh; do busybox sh -n "$f"; done
+      - run: pytest -q
+        env:
+          KD_VAR_DIR: ${{ runner.temp }}/var

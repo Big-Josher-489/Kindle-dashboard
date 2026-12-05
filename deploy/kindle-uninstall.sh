@@ -12,6 +12,7 @@ ssh -o BatchMode=yes -o LogLevel=ERROR "$KINDLE" '
   fi
   rm -f "/mnt/us/documents/Dashboard - Start.sh" "/mnt/us/documents/Dashboard - Stop.sh"
   rm -rf "/mnt/us/documents/Dashboard - Start.sdr" "/mnt/us/documents/Dashboard - Stop.sdr"
+  rm -rf /mnt/us/extensions/kindle-dashboard
   rm -rf $D /tmp/kindle-dashboard
   echo "removed. (backup, if any, kept at /mnt/us/kindle-dashboard-backup.tar)"
 '

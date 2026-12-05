@@ -1,28 +1,44 @@
 #!/bin/sh
-# Kindle dashboard control.
+# E-reader dashboard control (Kindle; Kobo experimental).
 #   dashctl start      take over the screen and run the dashboard (detached)
-#   dashctl stop       stop it and restore the normal Kindle UI (waits for completion)
+#   dashctl stop       stop it and restore the normal UI (waits for completion)
 #   dashctl restart    full stop (UI restored) + start
 #   dashctl reload     re-exec an updated client without restoring the UI in between
 #   dashctl status
-#   dashctl restore    restore the Kindle UI without touching a client (recovery)
+#   dashctl doctor     detect this device (screen, FBInk, input, mode), write etc/device.conf,
+#                      list problems. Paste its output into device reports.
+#   dashctl update     download the client from the server (keeps etc/client.conf), reload
+#   dashctl restore    restore the normal UI without touching a client (recovery)
 #   dashctl once       fetch + show one image WITHOUT stopping the UI (test)
 #   dashctl test       show the bundled test pattern WITHOUT stopping the UI
-#   dashctl env        print detected launch environment
 #   dashctl logs [N]   tail the RAM log
-#   dashctl boot {enable|disable|status}   optional start-on-boot (see README)
+#   dashctl boot {enable|disable|status}   optional start-on-boot (Kindle FW 5.x)
 
-KD_HOME="${KD_HOME:-/mnt/us/kindle-dashboard}"
+[ -n "$KD_HOME" ] || KD_HOME=$(cd "$(dirname "$0")/.." && pwd)
 export KD_HOME
 . "$KD_HOME/bin/common.sh"
 
 need_root() { is_root || { echo "must run as root (got uid $(id -u))" >&2; exit 1; }; }
 
+ensure_detected() {   # (re)detect after install/update, or if never run
+    if [ ! -f "$KD_DEVICE_CONF" ] || [ "$DET_VERSION" != "$(cat "$KD_HOME/VERSION" 2>/dev/null)" ]; then
+        kd_detect
+        # re-read settings with the new detection results
+        exec sh "$0" "$@"
+    fi
+}
+
 cmd_start() {
     need_root
+    need_server
     if p=$(client_pid); then echo "already running (pid $p)"; return 0; fi
-    [ -n "$FBINK" ] || { echo "fbink not found" >&2; exit 1; }
-    # Detach completely: the Library launcher (and the framework) may go away under us.
+    probs=$(kd_problems)
+    if [ -n "$probs" ]; then
+        echo "cannot start:" >&2; echo "$probs" | sed 's/^/  - /' >&2
+        fb_msg "Dashboard cannot start" "$(echo "$probs" | head -n1)"
+        exit 1
+    fi
+    # Detach completely: the launcher (and the framework) may go away under us.
     setsid sh "$KD_HOME/bin/dashboard-loop.sh" </dev/null >>"$KD_LOG" 2>&1 &
     sleep 1
     if p=$(client_pid); then echo "started (pid $p)"; else echo "start failed; see $KD_LOG" >&2; tail -5 "$KD_LOG" >&2; exit 1; fi
@@ -31,7 +47,7 @@ cmd_start() {
 cmd_stop() {
     need_root
     if p=$(client_pid); then
-        echo "stopping pid $p and restoring the Kindle UI (about 1-2 minutes)..."
+        echo "stopping pid $p and restoring the UI (10 s - 2 min depending on mode)..."
         kill -TERM "$p"
         i=0
         while kill -0 "$p" 2>/dev/null && [ $i -lt 240 ]; do sleep 2; i=$((i + 2)); done
@@ -44,20 +60,19 @@ cmd_stop() {
     else
         echo "not running"
         # Recover a half-stopped state (e.g. client was killed with -9)
-        if [ -f "$KD_UISTATE" ] || ! framework_running; then
+        if [ -f "$KD_UISTATE" ] || ! plat_ui_running; then
             echo "restoring UI state left behind by a previous run..."
             restore_ui
         fi
     fi
-    framework_running && echo "Kindle UI running" || echo "WARNING: framework not running" >&2
+    plat_ui_running && echo "UI running" || echo "WARNING: UI not running" >&2
 }
 
 cmd_status() {
     if p=$(client_pid); then echo "dashboard: running (pid $p)"; else echo "dashboard: stopped"; fi
-    framework_running && echo "kindle UI (framework): running" || echo "kindle UI (framework): STOPPED"
-    echo "preventScreenSaver: $(lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null)"
-    echo "wifi: $(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)"
-    echo "battery: $(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)% charging=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)"
+    plat_status
+    echo "battery: $(plat_battery)% charging=$(plat_charging)"
+    echo "screen: ${SCREEN_W:-?}x${SCREEN_H:-?} · mode: $SCREEN_MODE · version: $(cat "$KD_HOME/VERSION" 2>/dev/null)"
     if [ -f "$KD_STATE" ]; then
         lo=$(sed -n 's/^last_ok=//p' "$KD_STATE")
         [ -n "$lo" ] && echo "last good update: $(date -d "@$lo" '+%H:%M:%S' 2>/dev/null || echo "$lo") ($(( $(date +%s) - lo )) s ago)"
@@ -66,72 +81,85 @@ cmd_status() {
     echo "server: $SERVER_URL"
 }
 
-cmd_env() {
-    echo "uid: $(id -u)"
-    echo "model: $(cat /proc/usid 2>/dev/null | cut -c1-6) / $(cat /etc/prettyversion.txt 2>/dev/null | head -n1)"
-    echo "arch: $(uname -m); hard-float loader: $([ -e /lib/ld-linux-armhf.so.3 ] && echo yes || echo no)"
-    echo "fbink: ${FBINK:-NOT FOUND}"
-    echo "KMC / hdnext: $([ -d /var/local/kmc ] && echo yes || echo no)"
-    echo "KPM: $([ -x /var/local/kmc/kindlehf/bin/kpm ] && echo yes || echo no)"
-    echo "SH_Integration (Library scriptlets): $([ -x /var/local/kmc/kindlehf/bin/sh_integration_launcher ] && echo yes || echo no)"
-    echo "legacy KUAL: $([ -d /mnt/us/extensions ] && echo 'extensions dir present' || echo 'not installed')"
-    echo "touch device: $(touch_device)"
-    echo "framebuffer: $(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null) bpp=$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null) rotate=$(cat /sys/class/graphics/fb0/rotate 2>/dev/null)"
+cmd_doctor() {
+    kd_detect
+    # shellcheck disable=SC1090
+    . "$KD_DEVICE_CONF"
+    echo "== dashboard doctor (client $(cat "$KD_HOME/VERSION" 2>/dev/null))"
+    echo "install dir: $KD_HOME"
+    echo "platform: $DET_PLATFORM"
+    plat_info 2>/dev/null
+    echo "arch: $(uname -m)"
+    echo "screen: ${DET_W:-?}x${DET_H:-?} (FBInk text scale $DET_SCALE)"
+    echo "fbink: ${DET_FBINK:-NOT FOUND}"
+    echo "downloader: $DET_DOWNLOADER"
+    echo "exit input: $DET_EXIT_KIND ${DET_EXIT_DEV}"
+    echo "screen mode: ${DET_SCREEN_MODE:-?} (client.conf SCREEN_MODE=$SCREEN_MODE)"
+    echo "start on boot: $DET_BOOT"
+    for t in flock setsid sha256sum od tar; do printf '%s: %s\n' "$t" "$(have $t && echo yes || echo MISSING)"; done
+    case "$SERVER_URL" in *"<"*|"") echo "server: NOT CONFIGURED (edit $KD_HOME/etc/client.conf)" ;;
+        *) if http_get "$SERVER_BASE/healthz" "$KD_RUN/doc.out" "$KD_RUN/doc.hdr" && [ "$HTTP_CODE" = 200 ]; then
+               echo "server: reachable ($SERVER_BASE)"
+           else echo "server: NOT reachable ($SERVER_BASE; HTTP '${HTTP_CODE}')"; fi
+           rm -f "$KD_RUN/doc.out" "$KD_RUN/doc.hdr" ;;
+    esac
+    # Problems, using the freshly detected values
+    SCREEN_W=${SCREEN_W:-$DET_W}; SCREEN_H=${SCREEN_H:-$DET_H}; FBINK=${FBINK:-$DET_FBINK}
+    probs=$(kd_problems)
+    if [ -n "$probs" ]; then echo "PROBLEMS:"; echo "$probs" | sed 's/^/  - /'; return 1; fi
+    echo "OK: no problems found. Settings written to $KD_DEVICE_CONF"
 }
 
 cmd_once() {
-    need_root
+    need_root; need_server
     tmp="$KD_RUN/once.png"
-    curl -sS -f --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" -o "$tmp" "$SERVER_URL" || { echo "download failed" >&2; exit 1; }
+    http_get "$SERVER_URL?w=$SCREEN_W&h=$SCREEN_H" "$tmp" "$tmp.h" && [ "$HTTP_CODE" = 200 ] || { echo "download failed (HTTP '$HTTP_CODE')" >&2; exit 1; }
     "$FBINK" -q -f -W GC16 -g file="$tmp" && echo "shown $tmp (UI still running; tap or 'dashctl restore' to repaint the UI)"
 }
 
 cmd_test() {
     need_root
-    "$FBINK" -q -c -f -W GC16 -g file="$KD_HOME/share/test-pattern.png" && echo "test pattern shown (UI still running; tap or 'dashctl restore' to repaint the UI)"
+    "$FBINK" -q -c -f -W GC16 -g file="$KD_HOME/share/test-pattern.png" && echo "test pattern shown (UI still running; 'dashctl restore' to repaint the UI)"
 }
 
-BOOT_JOB=/etc/upstart/kindle-dashboard.conf
-# Write to the root fs, then put it back in whatever mode (ro/rw) it was in before.
-with_rootfs_rw() {
-    was_ro=0
-    mount | grep -q " on / type .*(ro[,)]" && was_ro=1
-    [ $was_ro = 1 ] && mntroot rw
-    "$@"; rc=$?
-    sync
-    [ $was_ro = 1 ] && mntroot ro
-    return $rc
-}
-cmd_boot() {
-    case "$1" in
-        status) [ -f "$BOOT_JOB" ] && echo "boot start: enabled ($BOOT_JOB)" || echo "boot start: disabled" ;;
-        enable)
-            need_root
-            with_rootfs_rw cp "$KD_HOME/share/kindle-dashboard.upstart.conf" "$BOOT_JOB" \
-                && event "boot start enabled" && echo "enabled: dashboard will start ~60 s after the UI is ready on boot"
-            ;;
-        disable)
-            need_root
-            [ -f "$BOOT_JOB" ] || { echo "already disabled"; return 0; }
-            with_rootfs_rw rm -f "$BOOT_JOB" && event "boot start disabled" && echo "disabled"
-            ;;
-        *) echo "usage: dashctl boot {enable|disable|status}" >&2; exit 2 ;;
-    esac
+cmd_update() {
+    need_root; need_server
+    have tar && have sha256sum || { echo "tar and sha256sum are needed" >&2; exit 1; }
+    cur=$(cat "$KD_HOME/VERSION" 2>/dev/null)
+    http_get "$SERVER_BASE/client/version" "$KD_RUN/ver" "$KD_RUN/ver.h" && [ "$HTTP_CODE" = 200 ] || { echo "server unreachable" >&2; exit 1; }
+    new=$(tr -d ' \r\n' < "$KD_RUN/ver")
+    if [ "$new" = "$cur" ] && [ "$1" != "--force" ]; then echo "up to date ($cur)"; return 0; fi
+    echo "updating client $cur -> $new"
+    t="$KD_RUN/client.tar"
+    http_get "$SERVER_BASE/client/kindle-client.tar" "$t" "$t.h" && [ "$HTTP_CODE" = 200 ] || { echo "download failed" >&2; exit 1; }
+    want=$(header x-content-sha256 "$t.h"); got=$(sha256sum "$t" | cut -d' ' -f1)
+    [ -n "$want" ] && [ "$want" = "$got" ] || { echo "checksum mismatch; not installing" >&2; exit 1; }
+    if tar -tf "$t" | grep -qv '^\(bin\|share\|VERSION\|etc/client.conf.default\)' || tar -tf "$t" | grep -q '\.\.'; then
+        echo "unexpected files in update; not installing" >&2; exit 1
+    fi
+    bk="$(dirname "$KD_HOME")/$(basename "$KD_HOME")-backup.tar"
+    (cd "$(dirname "$KD_HOME")" && tar -cf "$bk" "$(basename "$KD_HOME")/bin" "$(basename "$KD_HOME")/share" "$(basename "$KD_HOME")/VERSION" 2>/dev/null)
+    tar -C "$KD_HOME" -xf "$t" && chmod +x "$KD_HOME"/bin/* && rm -f "$t" "$t.h"
+    event "client updated $cur -> $new (backup: $bk)"
+    kd_detect
+    if p=$(client_pid); then kill -USR2 "$p" && echo "updated; running client reloads within a minute"; else echo "updated"; fi
 }
 
 case "$1" in
-    start) cmd_start ;;
+    start) ensure_detected "$@"; cmd_start ;;
     stop) cmd_stop ;;
-    restart) cmd_stop; sleep 2; cmd_start ;;
+    restart) cmd_stop; sleep 2; exec sh "$0" start ;;
     reload)
         need_root
         if p=$(client_pid); then kill -USR2 "$p" && echo "reload requested (pid $p; takes effect within a minute)"; else echo "not running"; fi ;;
     status) cmd_status ;;
+    doctor|env) cmd_doctor ;;
+    update) shift; cmd_update "$@" ;;
     restore) need_root; restore_ui; echo "restored" ;;
-    once) cmd_once ;;
+    once) ensure_detected "$@"; cmd_once ;;
     test) cmd_test ;;
-    env) cmd_env ;;
     logs) tail -n "${2:-40}" "$KD_LOG" ;;
-    boot) shift; cmd_boot "$@" ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    boot) need_root; shift; plat_boot "$@" ;;
+    version) cat "$KD_HOME/VERSION" ;;
+    *) sed -n '2,16p' "$0"; exit 2 ;;
 esac
