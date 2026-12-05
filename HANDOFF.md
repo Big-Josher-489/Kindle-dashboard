@@ -163,7 +163,24 @@ Better: a second `LAYOUT` for screens below about 800 px wide, with fewer rows i
 one news line, rendered natively instead of scaled. `[display] width/height` in `config.toml` are still
 unused: the device sends its size with each request.
 
-### 6. Repository hygiene
+### 6. Landscape layout (implemented December 2026)
+
+* `render.render(model, "landscape")` draws a 1448×1072 page: clock, date and an enlarged news story on the
+  left; compact weather above the aircraft (stacked: map, then details) on the right. Sections draw into a
+  `Frame(l, r)`, so portrait and landscape share the same section code.
+* Devices always get a portrait framebuffer image: `for_device` rotates the page by
+  `[display] landscape_turn` ("left" = device turned counter-clockwise). `?upright=1` returns it unrotated
+  (browsers, the index page). The browser page picks landscape when its window is wider than tall.
+* The client sends `&orientation=` from `etc/orientation`, which `dashctl start portrait|landscape` writes
+  (KUAL, Library and NickelMenu items). If the dashboard is running, it switches layout within seconds (USR1).
+* **Tested on a PW4** (personal copy): both layouts, and switching between them, verified by framebuffer
+  captures. **Not tested:** `landscape_turn = "right"`, the KUAL/NickelMenu items, other screen sizes on a
+  device (pytest covers 600×800 to 1860×2480).
+* Known limitation: the client's own FBInk messages ("OFFLINE since…", "Returning to Kindle…") are drawn in
+  portrait, so they appear sideways in landscape. Fix: pass FBInk's rotation option when
+  `etc/orientation` is landscape.
+
+### 7. Repository hygiene
 
 * Code licence: **MIT** (`LICENSE`). The fonts are SIL OFL 1.1, with their licences in `fonts/`.
 * CI: `.github/workflows/tests.yml` runs BusyBox `sh -n` on the client scripts and `pytest` on every push

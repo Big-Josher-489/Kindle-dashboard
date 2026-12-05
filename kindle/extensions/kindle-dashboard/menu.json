@@ -4,13 +4,62 @@
       "name": "Dashboard",
       "priority": 0,
       "items": [
-        {"name": "Start dashboard", "priority": 1, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh start", "exitmenu": true},
-        {"name": "Stop dashboard", "priority": 2, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh stop", "exitmenu": true},
-        {"name": "Check this device (doctor)", "priority": 3, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh doctor", "exitmenu": false},
-        {"name": "Update client from server", "priority": 4, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh update", "exitmenu": false},
-        {"name": "Restore Kindle UI", "priority": 5, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh restore", "exitmenu": true},
-        {"name": "Start on boot: enable", "priority": 6, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh boot enable", "exitmenu": false},
-        {"name": "Start on boot: disable", "priority": 7, "action": "/bin/sh", "params": "/mnt/us/kindle-dashboard/bin/kual.sh boot disable", "exitmenu": false}
+        {
+          "name": "Start dashboard (portrait)",
+          "priority": 1,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh start portrait",
+          "exitmenu": true
+        },
+        {
+          "name": "Start dashboard (landscape)",
+          "priority": 2,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh start landscape",
+          "exitmenu": true
+        },
+        {
+          "name": "Stop dashboard",
+          "priority": 3,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh stop",
+          "exitmenu": true
+        },
+        {
+          "name": "Check this device (doctor)",
+          "priority": 4,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh doctor",
+          "exitmenu": false
+        },
+        {
+          "name": "Update client from server",
+          "priority": 5,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh update",
+          "exitmenu": false
+        },
+        {
+          "name": "Restore Kindle UI",
+          "priority": 6,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh restore",
+          "exitmenu": true
+        },
+        {
+          "name": "Start on boot: enable",
+          "priority": 7,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh boot enable",
+          "exitmenu": false
+        },
+        {
+          "name": "Start on boot: disable",
+          "priority": 8,
+          "action": "/bin/sh",
+          "params": "/mnt/us/kindle-dashboard/bin/kual.sh boot disable",
+          "exitmenu": false
+        }
       ]
     }
   ]

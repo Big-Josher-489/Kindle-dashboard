@@ -1,5 +1,6 @@
 # NickelMenu entries for the e-ink dashboard (Kobo; EXPERIMENTAL, untested).
 # Installed by the Kobo package to /mnt/onboard/.adds/nm/kindle-dashboard
-menu_item:main:Dashboard - Start:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/kindle-dashboard/bin/kual.sh start
+menu_item:main:Dashboard - Portrait:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/kindle-dashboard/bin/kual.sh start portrait
+menu_item:main:Dashboard - Landscape:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/kindle-dashboard/bin/kual.sh start landscape
 menu_item:main:Dashboard - Stop:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/kindle-dashboard/bin/kual.sh stop
 menu_item:main:Dashboard - Doctor:cmd_output:9999:/bin/sh /mnt/onboard/.adds/kindle-dashboard/bin/dashctl doctor

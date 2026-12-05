@@ -109,7 +109,8 @@ def _weather_view(data: dict[str, Any], fetched_at: float, now_ts: float, cfg: C
 
 
 def build_live_model(cfg: Config, sources: dict[str, Any], now: datetime, battery=None, charging=None,
-                     info=None, tiles=None) -> DashboardModel:
+                     info=None, tiles=None, orientation: str | None = None) -> DashboardModel:
+    """`orientation` (default: config) only decides the size of the map image."""
     now_ts = now.timestamp()
 
     def stale(src, limit: int) -> bool:
@@ -165,10 +166,10 @@ def build_live_model(cfg: Config, sources: dict[str, Any], now: datetime, batter
         aircraft.home = (cfg.location.latitude, cfg.location.longitude)
         if tiles is not None:
             from .basemap import plan_view
-            from .render import MAP_H, MAP_W
+            from .render import map_size
 
             plane = (near["lat"], near["lon"]) if near.get("lat") is not None else None
-            view = plan_view(aircraft.home, plane, MAP_W, MAP_H)
+            view = plan_view(aircraft.home, plane, *map_size(orientation or cfg.display.orientation))
             aircraft.map_view, aircraft.map_image = view, tiles.compose(view)
     else:
         aircraft = SectionError("Aircraft data unavailable — retrying")

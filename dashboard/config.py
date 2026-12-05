@@ -31,6 +31,7 @@ class Display:
     width: int = 1072
     height: int = 1448
     orientation: str = "portrait"
+    landscape_turn: str = "left"   # which way devices are turned from portrait for landscape
     language: str = "en"
 
 
@@ -145,8 +146,11 @@ def load_config(config_path: Path | None = None, env_path: Path | None = None) -
     a = data.get("aircraft", {})
 
     orientation = disp.get("orientation", "portrait")
-    if orientation != "portrait":
-        raise ValueError(f"only display.orientation = 'portrait' is implemented, got {orientation!r}")
+    if orientation not in ("portrait", "landscape"):
+        raise ConfigError(f"display.orientation must be 'portrait' or 'landscape', got {orientation!r}")
+    turn = disp.get("landscape_turn", "left")
+    if turn not in ("left", "right"):
+        raise ConfigError(f"display.landscape_turn must be 'left' or 'right', got {turn!r}")
 
     return Config(
         location=Location(
@@ -159,6 +163,7 @@ def load_config(config_path: Path | None = None, env_path: Path | None = None) -
             width=int(disp.get("width", 1072)),
             height=int(disp.get("height", 1448)),
             orientation=orientation,
+            landscape_turn=turn,
             language=str(disp.get("language", "en")),
         ),
         weather=Weather(

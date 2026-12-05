@@ -86,7 +86,7 @@ def test_size_parameter_on_endpoints(client):
 
 def test_browser_fallback_page(client):
     r = client.get("/dashboard.html")
-    assert r.status_code == 200 and "/dashboard.png?w=" in r.text and "mock" not in r.text
+    assert r.status_code == 200 and "&w='+" in r.text and "mock" not in r.text
 
 
 def test_client_update_tar(client):

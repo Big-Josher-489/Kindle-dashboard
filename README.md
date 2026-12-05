@@ -14,7 +14,12 @@ airport and destination, distance, altitude and speed, drawn on a map (Netherlan
 No accounts are needed: OpenSky is polled anonymously every 5 minutes. With a free OpenSky API
 client in `.env` it switches to every 60 s.
 
-![sample](preview/mock-default.png)
+Two layouts, chosen on the device when you start it:
+
+| Portrait | Landscape |
+|---|---|
+| ![portrait sample](preview/mock-default.png) | ![landscape sample](preview/mock-landscape.png) |
+
 *(Sample data. Every preview is bannered "SAMPLE DATA"; the live image never uses mock data.)*
 
 > **Status / handoff:** this works end to end on one Kindle Paperwhite 4 in one city. Other devices are
@@ -90,9 +95,9 @@ Open `http://<SERVER_LAN_IP>:8765/` on your computer: it shows the live image, s
 **Kindle over USB (no SSH needed):**
 1. Download `http://<SERVER_LAN_IP>:8765/client/package/kindle.zip`. It already contains your server's address.
 2. Connect the Kindle by USB and copy everything in the zip to the top level of the Kindle drive.
-3. On the Kindle, open KUAL → **Dashboard** → **Check this device (doctor)**, then **Start dashboard**.
-   Without KUAL, use the Library items "Dashboard - Start" and "Dashboard - Stop" (they need KMC's
-   SH_Integration).
+3. On the Kindle, open KUAL → **Dashboard** → **Check this device (doctor)**, then **Start dashboard
+   (portrait)** or **Start dashboard (landscape)**. Without KUAL, use the Library items "Dashboard - Portrait",
+   "Dashboard - Landscape" and "Dashboard - Stop" (they need KMC's SH_Integration).
 4. Test the exit path first: tap the screen (non-touch models: press a page-turn button). The Kindle UI
    returns in about 10 s.
 
@@ -104,16 +109,17 @@ SERVER_URL=http://<SERVER_LAN_IP>:8765/dashboard.png ./deploy/kindle-deploy.sh
 This keeps an existing `etc/client.conf`, installs the KUAL menu and the Library scriptlets, and runs `doctor`.
 
 **Kobo (experimental):** download `kobo.zip` and copy its `.adds` folder to the Kobo. NickelMenu then
-shows "Dashboard - Start/Stop/Doctor". Read `INSTALL.txt` inside the zip.
+shows "Dashboard - Portrait/Landscape/Stop/Doctor". Read `INSTALL.txt` inside the zip.
 
 **Any browser:** open `http://<SERVER_LAN_IP>:8765/dashboard.html`. It requests an image for the
-browser's own screen size and refreshes every minute.
+browser's own screen size and refreshes every minute. Hold the device sideways (window wider than tall) for
+the landscape layout.
 
 ## Daily use
 
 | What | How |
 |---|---|
-| Start | KUAL → Dashboard → **Start**, Library → **Dashboard - Start**, or `ssh kindle sh /mnt/us/kindle-dashboard/bin/dashctl start` |
+| Start | KUAL → Dashboard → **Start dashboard (portrait / landscape)**, Library → **Dashboard - Portrait** / **Dashboard - Landscape**, or `ssh kindle sh /mnt/us/kindle-dashboard/bin/dashctl start [portrait\|landscape]` |
 | Stop / back to the Kindle | **Tap the screen**, KUAL → **Stop**, or `dashctl stop`. Home returns in about 10 s (overlay mode, the default). In exclusive mode it takes about 75 s. |
 | Check the device | KUAL → **Check this device**, or `dashctl doctor` |
 | Status / logs | `dashctl status` · `dashctl logs 50` |
@@ -140,6 +146,18 @@ device lasts days, not weeks. The footer shows the battery level.
 * **`config.toml`** (server, gitignored; written by `setup` or copied from `config.example.toml`): location
   name, coordinates and timezone, RSS feed, intervals, aircraft radius, map on/off. Placeholders (`"<...>"`)
   are refused at startup.
+  * **Layouts** (`[display]`):
+    * Portrait (1072×1448 design) stacks the clock, weather, news and aircraft.
+    * Landscape (1448×1072 design) puts the clock and an enlarged news story on the left, and the weather
+      above the aircraft and its map on the right.
+    * The device picks the layout with the launcher item it was started from. It remembers the choice in
+      `etc/orientation`, and boot start uses it. `orientation` here is only the default for clients that
+      don't say.
+    * The server rotates landscape pages into the device's portrait framebuffer, so the client needs no
+      rotation support. `landscape_turn = "left"` means the device is turned counter-clockwise; use
+      `"right"` if landscape appears upside down.
+    * Known limitation: the client's own text messages ("OFFLINE since…", "Returning to Kindle…") are drawn
+      in portrait, so they appear sideways in landscape.
 * **`.env`** (server, gitignored, mode 600), all optional:
   * `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`: create an API client at opensky-network.org → Account →
     API Client. Polling then switches from 300 s to 60 s (about 1,440 of 4,000 daily credits).

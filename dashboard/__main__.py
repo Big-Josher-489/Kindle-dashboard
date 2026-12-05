@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -61,7 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--mock", choices=SCENARIOS)
     g.add_argument("--live", action="store_true")
     r.add_argument("-o", "--output", type=Path, required=True)
-    r.add_argument("--size", help="WxH, e.g. 758x1024 (default: 1072x1448)")
+    r.add_argument("--size", help="WxH, e.g. 758x1024 (default: the design size)")
+    r.add_argument("--orientation", choices=("portrait", "landscape"), help="default: config.toml")
+    r.add_argument("--device", action="store_true",
+                   help="rotate a landscape page into the portrait framebuffer, as devices get it")
     sub.add_parser("fetch")
     args = p.parse_args(argv)
 
@@ -70,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         serve_main()
         return 0
     cfg = load_config()
+    if getattr(args, "orientation", None):
+        cfg = replace(cfg, display=replace(cfg.display, orientation=args.orientation))
     now = datetime.now(cfg.location.tz)
     if args.cmd == "render":
         if args.mock:
@@ -77,12 +83,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             # Do not write var/cache from the CLI: the running service owns it.
             sources = asyncio.run(_fetch_all(cfg, use_cache=False))
-            model = build_live_model(cfg, sources, datetime.now(cfg.location.tz))
+            # Aircraft details and map tiles: read from the service's caches (nothing is written).
+            from .basemap import TileCache
+            from .sources.aircraft_info import AircraftInfo
+
+            model = build_live_model(cfg, sources, datetime.now(cfg.location.tz),
+                                     info=AircraftInfo(CACHE_DIR, cfg.aircraft.details_lookup, cfg.aircraft.photos),
+                                     tiles=TileCache(CACHE_DIR) if cfg.aircraft.map else None)
+        orient, upright = cfg.display.orientation, not args.device
         size = None
         if args.size:
             from .render import parse_size
-            size = parse_size(*map(int, args.size.lower().split("x")))
-        png, secs = render_png(model, size)
+            size = parse_size(*map(int, args.size.lower().split("x")),
+                              allow_landscape=upright and orient == "landscape")
+        png, secs = render_png(model, size, orient, cfg.display.landscape_turn, upright=upright)
         args.output.write_bytes(png)
         print(f"wrote {args.output} ({len(png)} bytes, {secs*1000:.0f} ms, {'MOCK' if model.mock else 'LIVE'})")
         return 0

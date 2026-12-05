@@ -51,7 +51,9 @@ Needs: a jailbroken Kindle with KUAL (or KMC Library scriptlets) and FBInk insta
 1. Connect the Kindle by USB and copy EVERYTHING in this zip to the Kindle drive's top level
    (it creates kindle-dashboard/, extensions/kindle-dashboard/ and two files in documents/).
 2. Eject. Open KUAL > Dashboard > "Check this device (doctor)". Fix anything it lists.
-3. KUAL > Dashboard > "Start dashboard" (or the "Dashboard - Start" item in the Library).
+3. KUAL > Dashboard > "Start dashboard (portrait)" or "(landscape)", or the Library items
+   "Dashboard - Portrait" / "Dashboard - Landscape". For landscape, turn the Kindle to the left
+   (counter-clockwise); if it shows upside down, set landscape_turn = "right" on the server.
    Tap the screen to exit (models without touch: press a page-turn button).
 
 Server: {server_url}
@@ -63,7 +65,8 @@ Needs: NickelMenu, and an FBInk binary (KFMon/KOReader ship one; otherwise copy 
 .adds/kindle-dashboard/bin/fbink).
 
 1. Connect the Kobo by USB and copy the .adds folder from this zip to the Kobo drive's top level.
-2. Eject. Main menu > "Dashboard - Doctor"; then "Dashboard - Start". Tap to exit.
+2. Eject. Main menu > "Dashboard - Doctor"; then "Dashboard - Portrait" or "Dashboard - Landscape".
+   Tap to exit.
 Please report whether it works (see the project's README).
 
 Server: {server_url}

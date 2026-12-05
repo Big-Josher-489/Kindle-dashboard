@@ -1,6 +1,9 @@
 #!/bin/sh
 # E-reader dashboard control (Kindle; Kobo experimental).
-#   dashctl start      take over the screen and run the dashboard (detached)
+#   dashctl start [portrait|landscape]
+#                      take over the screen and run the dashboard (detached). The layout is
+#                      remembered in etc/orientation (later starts, boot start); if already
+#                      running, it switches layout at once.
 #   dashctl stop       stop it and restore the normal UI (waits for completion)
 #   dashctl restart    full stop (UI restored) + start
 #   dashctl reload     re-exec an updated client without restoring the UI in between
@@ -31,7 +34,20 @@ ensure_detected() {   # (re)detect after install/update, or if never run
 cmd_start() {
     need_root
     need_server
-    if p=$(client_pid); then echo "already running (pid $p)"; return 0; fi
+    case "$1" in
+        portrait|landscape) echo "$1" > "$KD_HOME/etc/orientation" ;;
+        "") ;;
+        *) echo "usage: dashctl start [portrait|landscape]" >&2; exit 2 ;;
+    esac
+    if p=$(client_pid); then
+        if [ -n "$1" ]; then
+            kill -USR1 "$p" 2>/dev/null      # redraw now, in the new layout
+            echo "already running (pid $p); layout: $1"
+        else
+            echo "already running (pid $p)"
+        fi
+        return 0
+    fi
     probs=$(kd_problems)
     if [ -n "$probs" ]; then
         echo "cannot start:" >&2; echo "$probs" | sed 's/^/  - /' >&2
@@ -73,6 +89,7 @@ cmd_status() {
     plat_status
     echo "battery: $(plat_battery)% charging=$(plat_charging)"
     echo "screen: ${SCREEN_W:-?}x${SCREEN_H:-?} · mode: $SCREEN_MODE · version: $(cat "$KD_HOME/VERSION" 2>/dev/null)"
+    echo "layout: $(cat "$KD_HOME/etc/orientation" 2>/dev/null || echo "server default")"
     if [ -f "$KD_STATE" ]; then
         lo=$(sed -n 's/^last_ok=//p' "$KD_STATE")
         [ -n "$lo" ] && echo "last good update: $(date -d "@$lo" '+%H:%M:%S' 2>/dev/null || echo "$lo") ($(( $(date +%s) - lo )) s ago)"
@@ -113,7 +130,8 @@ cmd_doctor() {
 cmd_once() {
     need_root; need_server
     tmp="$KD_RUN/once.png"
-    http_get "$SERVER_URL?w=$SCREEN_W&h=$SCREEN_H" "$tmp" "$tmp.h" && [ "$HTTP_CODE" = 200 ] || { echo "download failed (HTTP '$HTTP_CODE')" >&2; exit 1; }
+    o=$(cat "$KD_HOME/etc/orientation" 2>/dev/null)
+    http_get "$SERVER_URL?w=$SCREEN_W&h=$SCREEN_H${o:+&orientation=$o}" "$tmp" "$tmp.h" && [ "$HTTP_CODE" = 200 ] || { echo "download failed (HTTP '$HTTP_CODE')" >&2; exit 1; }
     "$FBINK" -q -f -W GC16 -g file="$tmp" && echo "shown $tmp (UI still running; tap or 'dashctl restore' to repaint the UI)"
 }
 
@@ -146,9 +164,9 @@ cmd_update() {
 }
 
 case "$1" in
-    start) ensure_detected "$@"; cmd_start ;;
+    start) ensure_detected "$@"; cmd_start "$2" ;;
     stop) cmd_stop ;;
-    restart) cmd_stop; sleep 2; exec sh "$0" start ;;
+    restart) cmd_stop; sleep 2; exec sh "$0" start $2 ;;
     reload)
         need_root
         if p=$(client_pid); then kill -USR2 "$p" && echo "reload requested (pid $p; takes effect within a minute)"; else echo "not running"; fi ;;

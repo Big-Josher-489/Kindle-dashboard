@@ -11,9 +11,12 @@ longitude = "<LONGITUDE, decimal degrees, e.g. -0.1029 — as a number without q
 timezone = "<IANA TIMEZONE, e.g. Europe/London>"
 
 [display]
-width = 1072                           # Kindle Paperwhite 4 framebuffer (detect with `eips -i`)
-height = 1448                          # NOTE: the layout is tuned for exactly 1072x1448 (see HANDOFF.md)
-orientation = "portrait"               # only portrait is implemented
+width = 1072                           # NOTE: unused; devices send their own screen size (?w=&h=)
+height = 1448
+orientation = "portrait"               # default layout: "portrait" or "landscape". Devices override it per
+                                       # request (Library/KUAL items "Dashboard - Portrait/Landscape")
+landscape_turn = "left"                # which way devices are turned from portrait for landscape
+                                       # ("left" = counter-clockwise); "right" if landscape is upside down
 language = "en"                        # NOTE: not used yet; all text is English (see HANDOFF.md)
 
 [server]

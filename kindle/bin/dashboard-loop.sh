@@ -116,11 +116,16 @@ ensure_wifi() { plat_wifi_ok || { plat_wifi_reconnect; return 1; }; }
 
 fetch() {   # -> 0 and $PART validated, or 1 with $FETCH_ERR
     rm -f "$PART" "$HDRS"
+    # Layout chosen by the launcher item that started us (dashctl start portrait|landscape);
+    # none = the server's default. The image always matches the portrait framebuffer
+    # (landscape pages come pre-rotated).
+    ORIENT=$(cat "$KD_HOME/etc/orientation" 2>/dev/null)
+    case "$ORIENT" in portrait|landscape) ;; *) ORIENT="" ;; esac
     batt=$(plat_battery)
     chg=$(plat_charging)
     hint=$(printf '%s' "$EXIT_HINT" | sed 's/ /%20/g')
     [ "$EXIT_ON_INPUT" = 1 ] || hint=""
-    url="$SERVER_URL?battery=${batt:-}&charging=${chg:-}&hint=$hint&w=$SCREEN_W&h=$SCREEN_H"
+    url="$SERVER_URL?battery=${batt:-}&charging=${chg:-}&hint=$hint&w=$SCREEN_W&h=$SCREEN_H${ORIENT:+&orientation=$ORIENT}"
     http_get "$url" "$PART" "$HDRS" || { FETCH_ERR="download failed (network)"; return 1; }
     if [ "$HTTP_CODE" != "200" ]; then FETCH_ERR="HTTP $HTTP_CODE"; return 1; fi
     dims=$(png_dims "$PART") || { FETCH_ERR="not a PNG"; return 1; }
@@ -173,6 +178,10 @@ while :; do
         force_full=1
     elif fetch; then
         mv -f "$PART" "$CUR"          # atomic replace on tmpfs
+        if [ "$ORIENT" != "${SHOWN_ORIENT-unset}" ]; then
+            [ "${SHOWN_ORIENT-unset}" = unset ] || event "orientation: ${ORIENT:-server default}"
+            SHOWN_ORIENT=$ORIENT; force_full=1       # new layout: flash once to clear ghosting
+        fi
         if [ $force_full = 1 ] || [ $((ok_count % FULL_REFRESH_EVERY)) -eq 0 ]; then
             show full; mode=full
         else
@@ -210,17 +219,21 @@ while :; do
         delay=$INTERVAL
     fi
     [ $fails -gt 0 ] && [ $delay -gt 30 ] && [ $fails -lt 3 ] && delay=20   # quick first retries
-    WAKE=0
-    sleep "$delay" 9>&- &
-    SLEEP_PID=$!
-    wait "$SLEEP_PID" 2>/dev/null
-    kill "$SLEEP_PID" 2>/dev/null
-    SLEEP_PID=""
+    # A wake request (power button, or `dashctl start <layout>`) that arrived while we were
+    # downloading is not lost: it skips this sleep.
+    if [ "$WAKE" != 1 ]; then
+        sleep "$delay" 9>&- &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID" 2>/dev/null
+        kill "$SLEEP_PID" 2>/dev/null
+        SLEEP_PID=""
+    fi
     if [ "$WAKE" = 1 ] && [ ! -f "$KD_RUN/paused" ]; then
-        log "woke up (power event): full refresh"
+        log "woke up (power event or layout change): full refresh"
         force_full=1
         plat_after_wake
     fi
+    WAKE=0          # handled (a wake while paused means nothing: the screensaver is up)
     if [ "$RELOAD" = 1 ]; then
         event "reloading client script (version $(cat "$KD_HOME/VERSION" 2>/dev/null))"
         for f in "$KD_RUN/touch.pid" "$KD_RUN/lipcwait.pid"; do

@@ -44,6 +44,8 @@ if "${SSH[@]}" "[ -d /mnt/us/extensions ]"; then
 fi
 
 echo "== installing Library scriptlets"
+# "Dashboard - Start" was replaced by "Dashboard - Portrait" / "Dashboard - Landscape" (client 1.3.0)
+"${SSH[@]}" "rm -rf '/mnt/us/documents/Dashboard - Start.sh' '/mnt/us/documents/Dashboard - Start.sh.sdr' '/mnt/us/documents/Dashboard - Start.sdr'"
 tar -C kindle/documents -cf - . | "${SSH[@]}" "tar -C /mnt/us/documents -xf - && ls -1 /mnt/us/documents | grep '^Dashboard'"
 
 echo "== verifying"

@@ -10,8 +10,9 @@ ssh -o BatchMode=yes -o LogLevel=ERROR "$KINDLE" '
     sh $D/bin/dashctl stop || true
     sh $D/bin/dashctl boot disable || true
   fi
-  rm -f "/mnt/us/documents/Dashboard - Start.sh" "/mnt/us/documents/Dashboard - Stop.sh"
-  rm -rf "/mnt/us/documents/Dashboard - Start.sdr" "/mnt/us/documents/Dashboard - Stop.sdr"
+  for n in Start Portrait Landscape Stop; do
+    rm -rf "/mnt/us/documents/Dashboard - $n.sh" "/mnt/us/documents/Dashboard - $n.sh.sdr" "/mnt/us/documents/Dashboard - $n.sdr"
+  done
   rm -rf /mnt/us/extensions/kindle-dashboard
   rm -rf $D /tmp/kindle-dashboard
   echo "removed. (backup, if any, kept at /mnt/us/kindle-dashboard-backup.tar)"
